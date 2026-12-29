@@ -588,6 +588,23 @@ def _thunder(rnd, seconds=6.0):
     return out
 
 
+def _thunder_clap(seconds=5.0):
+    """雷陣雨閃電之後的雷（比環境音裡的遠雷近）：先一聲悶悶的霹靂（低通雜訊的爆裂），接著滾動的轟隆拖長尾巴"""
+    rnd = random.Random(311)
+    n = int(SR * seconds)
+    roll = _thunder(rnd, seconds)
+    out, a, b = [], 0.0, 0.0
+    for i in range(n):
+        t = i / SR
+        x = rnd.uniform(-1, 1)
+        a += (x - a) * 0.18                        # 約 1.5 kHz 以下：撕裂聲，但不尖
+        b += (a - b) * 0.3
+        crack = b * math.exp(-t / 0.18) * min(1.0, t / 0.01) * (0.6 + 0.4 * math.sin(t * 90) ** 2)
+        out.append(crack * 2.2 + roll[i] * 1.3)
+    peak = max(abs(v) for v in out) or 1.0
+    return [math.tanh(v / peak * 1.6) * 0.8 for v in out]
+
+
 def _rain(seconds=30.0):
     """森林裡的雨（參考樹林雨聲錄音）：
     - 雨打在樹葉上：每秒上千下很輕、很短的「嗒」（葉子的共鳴偏中低頻、軟），疊起來是飽滿柔和的雨聲，
@@ -602,7 +619,7 @@ def _rain(seconds=30.0):
     def gust(t):                                    # 雨勢：慢慢變大變小（整數週期，循環接得上）
         return 0.8 + 0.12 * math.sin(2 * math.pi * 2 * t / seconds) + 0.08 * math.sin(2 * math.pi * 5 * t / seconds + 1.3)
 
-    out, a, b, c, d = [], 0.0, 0.0, 0.0, 0.0
+    out, a, b, c = [], 0.0, 0.0, 0.0
     for i in range(n_loop + fade):                  # 雨幕：兩段低通（約 1.5 kHz）減掉更低通（約 200 Hz）
         x = rnd.uniform(-1, 1)
         a += (x - a) * 0.3
@@ -648,10 +665,115 @@ def _rain(seconds=30.0):
     return [math.tanh(x / rms * 0.16) * 0.6 for x in buf]
 
 
+# ───────────── 烘豆台 ─────────────
+def _bean_tick(rnd, amp, bright=1.0):
+    """一顆豆子碰到金屬的「喀」：幾毫秒的雜訊＋高頻共鳴"""
+    f = rnd.uniform(2200, 4200) * bright
+    n = int(SR * 0.012)
+    out = []
+    for i in range(n):
+        t = i / SR
+        out.append((rnd.uniform(-1, 1) * math.exp(-t / 0.0012) * 0.6
+                    + math.sin(2 * math.pi * f * t) * math.exp(-t / 0.003) * 0.5) * amp)
+    return out
+
+
+def _drum(seconds=2.0):
+    """烘豆機滾筒：低沉的馬達聲＋豆子被葉片帶上去再落下的沙沙聲（每秒三次；繞回開頭，可無縫循環）"""
+    rnd = random.Random(201)
+    n = int(SR * seconds)
+    buf = [0.0] * n
+    for i in range(n):
+        t = i / SR
+        buf[i] = (math.sin(2 * math.pi * 50 * t) * 0.18 + math.sin(2 * math.pi * 100 * t) * 0.08
+                  + math.sin(2 * math.pi * 150 * t) * 0.03)
+    for c in range(int(seconds * 3)):                 # 一圈三片葉片：每次落下一陣豆子
+        start = int(SR * (c / 3 + rnd.uniform(-0.02, 0.02)))
+        for _ in range(55):
+            _add_wrap(buf, start + int(SR * rnd.uniform(0, 0.28)), _bean_tick(rnd, rnd.uniform(0.04, 0.12), 0.7))
+    a = b = 0.0
+    for i in range(n):                                # 豆床摩擦的沙沙聲（低通雜訊，跟著落下的節奏起伏）
+        t = i / SR
+        a += (rnd.uniform(-1, 1) - a) * 0.25
+        b += (a - b) * 0.03
+        env = 0.55 + 0.45 * math.sin(2 * math.pi * 3 * t) ** 2
+        buf[i] += (a - b) * env * 0.35
+    return [math.tanh(v * 1.6) * 0.5 for v in buf]
+
+
+def _pop(rnd, amp, low, high, decay):
+    """一顆豆子爆開：尖銳的起音＋短短的低頻身體"""
+    f = rnd.uniform(low, high)
+    n = int(SR * decay * 6)
+    out = []
+    lp = 0.0
+    for i in range(n):
+        t = i / SR
+        lp += (rnd.uniform(-1, 1) - lp) * 0.5
+        out.append((lp * math.exp(-t / (decay * 0.4)) * 0.9 + math.sin(2 * math.pi * f * t) * math.exp(-t / decay) * 0.6) * amp)
+    return out
+
+
+def _crack1(seconds=2.0):
+    """一爆：像爆米花，一聲一聲清楚的「啪」（每兩秒約十聲；繞回開頭，可無縫循環）"""
+    rnd = random.Random(203)
+    n = int(SR * seconds)
+    buf = [0.0] * n
+    for _ in range(int(seconds * 5)):
+        _add_wrap(buf, rnd.randrange(n), _pop(rnd, rnd.uniform(0.45, 1.0), 380, 900, 0.008))
+    return [math.tanh(v * 1.4) * 0.7 for v in buf]
+
+
+def _crack2(seconds=1.6):
+    """二爆：細碎密集的「嗶嗶剝剝」，比一爆小聲、頻率高（繞回開頭，可無縫循環）"""
+    rnd = random.Random(205)
+    n = int(SR * seconds)
+    buf = [0.0] * n
+    for _ in range(int(seconds * 34)):
+        _add_wrap(buf, rnd.randrange(n), _pop(rnd, rnd.uniform(0.15, 0.45), 1800, 4200, 0.0025))
+    return [math.tanh(v * 1.5) * 0.55 for v in buf]
+
+
+def _fan(seconds=2.0):
+    """冷卻盤的抽風扇：寬頻的呼呼風聲＋馬達的嗡聲（尾段交叉淡入開頭，可無縫循環）"""
+    rnd = random.Random(207)
+    n_loop, fade = int(SR * seconds), int(SR * 0.25)
+    out, a, b = [], 0.0, 0.0
+    for i in range(n_loop + fade):
+        t = i / SR
+        x = rnd.uniform(-1, 1)
+        a += (x - a) * 0.18
+        b += (a - b) * 0.012
+        hum = math.sin(2 * math.pi * 120 * t) * 0.06 + math.sin(2 * math.pi * 240 * t) * 0.03
+        out.append((a - b) * 1.4 * (0.9 + 0.1 * math.sin(2 * math.pi * 1.5 * t)) + hum)
+    return [math.tanh(v * 1.3) * 0.45 for v in _loop_xfade(out, n_loop, fade)]
+
+
+def _beans(seconds=1.5):
+    """一把豆子倒進金屬斗或冷卻盤：密集的「沙啦啦」，先變大再收尾"""
+    rnd = random.Random(209)
+    n = int(SR * seconds)
+    buf = [0.0] * (n + int(SR * 0.02))
+    for _ in range(420):
+        u = rnd.random() ** 0.8
+        env = math.sin(math.pi * min(1.0, u)) ** 0.7
+        start = int(u * (n - 1))
+        for k, v in enumerate(_bean_tick(rnd, rnd.uniform(0.05, 0.16) * (0.3 + env), rnd.uniform(0.6, 1.1))):
+            if start + k < len(buf):
+                buf[start + k] += v
+    a = b = 0.0
+    for i in range(n):
+        u = i / n
+        a += (rnd.uniform(-1, 1) - a) * 0.4
+        b += (a - b) * 0.05
+        buf[i] += (a - b) * math.sin(math.pi * u) * 0.25
+    return [math.tanh(v * 1.4) * 0.6 for v in buf[:n]]
+
+
 AMBIENCE = {"cafe": _cafe, "rain": _rain}         # 環境音種類 → 合成函式；檔名 amb_<種類>.wav
 
 
-SFX_VERSION = "14"         # 修改音效合成參數時遞增，舊檔會自動重新產生
+SFX_VERSION = "15"         # 修改音效合成參數時遞增，舊檔會自動重新產生
 
 
 def sound_dir():
@@ -683,6 +805,8 @@ def build_sounds():
         "hiss": _hiss, "relay": _relay,
         "steam": _steam, "chirp": _chirp, "frother": _frother, "ice": _ice, "beep": _beep,
         "flame": _flame, "gurgle": _gurgle, "boil": _boil, "coin": _coin,
+        "thunder": _thunder_clap,
+        "drum": _drum, "crack1": _crack1, "crack2": _crack2, "fan": _fan, "beans": _beans,
     }
     ver_file = os.path.join(d, "version.txt")
     try:
@@ -739,10 +863,11 @@ class SoundBank:
             return e
 
         try:
-            for name in ("pump", "pour", "grinder", "steam", "chirp", "frother", "flame", "gurgle", "boil"):
+            for name in ("pump", "pour", "grinder", "steam", "chirp", "frother", "flame", "gurgle", "boil",
+                         "drum", "crack1", "crack2", "fan"):
                 self.fx[name] = make(files[name], loop=True)
             for name in ("click", "ding_hi", "ding_lo", "lock", "tap", "tamp", "knock", "hiss", "relay",
-                         "ice", "beep", "coin"):
+                         "ice", "beep", "coin", "beans", "thunder"):
                 self.fx[name] = make(files[name])
             self.drips = [make(files[f"drip{i % 3}"]) for i in range(6)]
         except Exception as exc:          # 音訊初始化失敗就靜音執行，不讓程式掛掉

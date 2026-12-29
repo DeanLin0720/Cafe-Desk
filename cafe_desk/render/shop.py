@@ -1,6 +1,5 @@
 """營業模式：咖啡機旁的出杯台與出餐架、櫃檯畫面（現代 POS、交付）（場景座標）、打烊日報收據（視窗座標）"""
 import math
-import random
 import time
 
 from PySide6.QtCore import Qt, QPointF, QRectF
@@ -9,12 +8,13 @@ from PySide6.QtGui import (QPen, QFont, QFontMetricsF, QPainterPath, QImage, QPa
 
 from ..cups import PAPER_SIZE, ICED_CUPS, paint_paper_body
 from .. import orders
+from . import people, weather_fx
 from ..drinks import DRINKS
 from .icons import drink_icon, ORIGIN_LOOK
 from .dessert_art import DESSERT_ART
 from ..machines import MACHINES
 from ..gfx import C, rrect, vgrad, hgrad, logical_size
-from .. import growth, decor, festivals, beans, ingredients
+from .. import growth, decor, festivals, beans, ingredients, weather
 from ..growth import MAX_LEVEL, level_name
 from ..i18n import T, money, retext, lang as i18n_lang
 from ..layout import TOP_PAD, WIN_H, FLOOR
@@ -24,8 +24,12 @@ SIDE_W, SIDE_W2 = 170, 136  # 營業模式咖啡機右邊的出杯台寬度（�
 SHELF_Y = FLOOR - 178       # 出杯台上方出餐架的高度（場景座標）
 MAT_H = 6                   # 出杯台吧台墊的厚度：杯底在墊子上緣
 MENU_X0, MENU_X1 = 170, 840  # 櫃檯畫面：吊掛菜單看板與後方層架的左右範圍（右上角留給翻頁鐘）
-BACK_GEAR = ("pourover", "colddrip", "moka", "siphon")   # 後檯可以擺出來的沖煮設備（右鍵「後檯顯示新設備」逐項開關）
+ROASTER_BACK_H = 112        # 後檯的烘豆機（POS 螢幕左邊）多高；空位不夠時縮小，低於 ROASTER_MIN_H 就排到右邊那組
+ROASTER_MIN_H = 84
+BACK_GEAR = ("pourover", "colddrip", "moka", "siphon", "roaster")   # 後檯可以擺出來的設備（佈置的櫃檯分頁逐項開關；烘豆機買了才有）
 BEAN_SLOTS = 10             # 右下展示窗最多擺幾種庫存咖啡豆（兩層、每層一半）
+CAT_GAP = 50                # 後檯設備之間留給店貓坐的寬度（一般體型）
+BED_GAP = 70                # 貓窩（睡覺的店貓）前面不擺設備的寬度
 CASE_IN = 300               # 前櫃檯右段甜點玻璃櫃的左端距視窗右邊
 CUPS_X = 150                # 做好的杯子從這裡開始排（POS 在甜點櫃左邊）
 # 店面配色（使用者選的暖木）：牆、看板、後檯、前櫃檯、地板
@@ -33,6 +37,10 @@ STORE = {"wall": ("#2b2522", "#1b1715"), "blind": "#c8b89a", "board": "#1e1c1a",
          "front": ("#7a5434", "#4a3220"), "top": ("#e8dcc8", "#b8a88e"), "logo": "#f0dcb8",
          "floor": ("#5a4030", "#3a2a20")}
 SIGN_DX, SIGN_W = 122, 62  # 座位小黑板：中心在 POS 左邊多遠、寬度
+CROWD_S = 160               # 櫃檯前的客人每公尺幾像素（緊貼著櫃檯站：檯面大約在腰的高度）
+CROWD_FLOOR = WIN_H - 12    # 客人腳底的 y（櫃檯底下的地板上）
+CROWD_GAP = 78              # 排隊的客人間隔（肩膀加手臂不重疊）
+CROWD_WALK = 180            # 走過去的速度（像素／秒，真實時間）
 COUNTER_CUP_K = 0.4         # 櫃檯上的杯子縮小成跟 POS 相稱的真實比例（紙杯跟刷卡機差不多高）
 PASS_K = 0.55               # 出餐架上等著的杯子縮小的比例
 COUNTER_TOP = 300           # 櫃檯畫面的檯面高度（場景座標）
@@ -42,7 +50,7 @@ FLOAT_SEC = 1.6
 RESULT_SHOW = 15.0          # 營業模式：客人的評價在狀態列顯示幾秒（之後回到「等待客人點單…」）             # 收錢時金額往上飄的秒數
 DELIVERY_T = {"in": 0.7, "place": 0.9, "pickup": 0.9, "out": 0.65}   # 櫃檯交付各段的秒數（模擬時間；咖啡師在等，改了要重跑平衡模擬）
 CHECKOUT_T = {"in": 0.5, "pay": 2.0}        # 接單時在櫃檯結帳：切到櫃檯、每一組客人刷卡（同上，改了要重跑平衡模擬）
-REPORT_SEC = 15.0           # 日報停留秒數（點一下就收起）
+REPORT_SEC = 8.0            # 日報停留秒數（下緣有倒數條；點一下就收起）
 REPORT_W = 214
 
 
@@ -338,7 +346,7 @@ def paint_festival_wall(p, key, W, bt, top):
     x0, x1 = 150, W - 20
     if key == "valentine":
         for off in (0, 7):
-            path = _swag(p, x0, x1, -TOP_PAD + 8 + off, 22, QPen(C("#e8a0b0", 200 - off * 8), 1.6))
+            _swag(p, x0, x1, -TOP_PAD + 8 + off, 22, QPen(C("#e8a0b0", 200 - off * 8), 1.6))
         for k in range(1, 13):
             hx, hy = _swag_pt(x0, x1, -TOP_PAD + 8, 22, k / 13)
             paint_heart(p, hx, hy + 6, 5.4, "#e83a5a" if k % 2 else "#ff8aa8")
@@ -440,7 +448,7 @@ def paint_festival_wall(p, key, W, bt, top):
             lx, ly = _swag_pt(x0, x1, -TOP_PAD + 6, 16, k / 16)
             p.fillPath(rrect(lx - 2.2, ly + 2, lx + 2.2, ly + 12, 1), C("#d8302a" if k % 2 else "#e8b83a"))
         p.save()                                                                                   # 左邊燈籠下面倒貼的「福」
-        p.translate(176, 100)
+        p.translate(176, 87)                                                                       # 不壓到下面磨豆機的豆槽
         p.rotate(45)
         p.fillRect(QRectF(-15, -15, 30, 30), C("#d8302a"))
         p.setPen(QPen(C("#e8b83a"), 1.2))
@@ -520,7 +528,6 @@ def paint_festival_wall(p, key, W, bt, top):
         for k, (bx, by, s) in enumerate(((330, -112, 1.0), (470, -122, 0.8), (700, -108, 1.1), (860, -120, 0.9))):
             paint_bat(p, bx, by + 3 * math.sin(t * 2 + k), s)
         paint_pumpkin(p, 76, bt, 1.15)
-        paint_pumpkin(p, MENU_X1 - 4, bt, 0.9)
         _swag(p, x0, x1, -TOP_PAD + 6, 16, QPen(C("#3a2a4a"), 1.4))
         for k in range(1, 12):                                                                     # 橘色燈串
             lx, ly = _swag_pt(x0, x1, -TOP_PAD + 6, 16, k / 12)
@@ -534,7 +541,7 @@ def paint_festival_wall(p, key, W, bt, top):
             p.drawEllipse(QPointF(lx, ly + 4), 2.6, 3.4)
     elif key == "christmas":
         paint_xmas_tree(p, 84, bt, 122)
-        paint_wreath(p, 150, 168, 15)
+        paint_wreath(p, 150, 62, 15)                                                               # 窗戶與磨豆機上方的空牆
         _swag(p, x0, x1, -TOP_PAD + 6, 20, QPen(C("#1f6a38"), 4))
         for k in range(1, 15):                                                                      # 燈串
             lx, ly = _swag_pt(x0, x1, -TOP_PAD + 6, 20, k / 15)
@@ -1501,6 +1508,7 @@ class ShopRenderer:
                            "handle": cup.handle, "paper": cup.paper, "z": cup.z, "mark": cup.mark(), "iced": cup.kind in ICED_CUPS, "to_go": o.to_go,
                            "whip": self.topping.get("whip", 0) > 0.05,
                            "order": o})
+        self.steam = [s for s in self.steam if "boost" in s or (abs(s["x"] - cup.CX) > 45 and s.get("jig") != id(self.head))]   # 杯子拿走，這杯的熱氣也不留在出杯台
         if self._in_twin:
             self.cup = None                                   # 雙頭機的第二杯：右邊的杯位收走
         else:
@@ -1555,6 +1563,9 @@ class ShopRenderer:
         ck["t"] += sdt
         ck["k"] = k = clamp(ck["t"] / CHECKOUT_T[ck["phase"]], 0, 1)
         party = ck["parties"][ck["i"]]
+        if ck["phase"] == "pay" and not party.get("greeted") and hasattr(self, "bird_greet"):
+            party["greeted"] = True
+            self.bird_greet(party["orders"])                                # 鳥鞦韆上的鳥跟這組客人打招呼
         if ck["phase"] == "pay" and not party.get("paid") and k >= 0.45:
             party["paid"] = True
             for x in party["orders"]:
@@ -1641,7 +1652,9 @@ class ShopRenderer:
             d["phase"] = "pickup"
         elif d["phase"] == "pickup":
             self.reveal_party(party)                                        # 客人拿到飲品：公布分數
-            self.seated += [random.uniform(*orders.SIT_TIME) for x in party["orders"] if not x.to_go]   # 內用的去坐
+            for c in party["cups"]:                                         # 內用的去坐（座位區畫面看得到他那杯）
+                if not c.get("to_go", True):
+                    self.seat_guest(c)
             if len(self.seated) >= self.seats():
                 self.announce(self.stats.unlock("seats_full"))
             d["i"] += 1
@@ -1680,11 +1693,12 @@ class ShopRenderer:
         paint_wall_pattern(p, pal["wall_pat"], W, -TOP_PAD, top - 64)
         # 左邊的窗與百葉
         p.fillPath(rrect(14, -96, 124, 214, 3), C("#1a1410"))
-        p.fillRect(QRectF(20, -90, 98, 298), vgrad(-90, 208, [(0, C("#1c2a3e")), (1, C("#3a4a5e"))]))
-        p.setPen(QPen(C(pal["blind"], 200), 3))
-        for y in range(-86, 206, 9):
-            p.drawLine(QPointF(20, y), QPointF(118, y))
-        p.setPen(Qt.NoPen)
+        p.save()
+        p.setClipRect(QRectF(20, -90, 98, 298))
+        weather_fx.paint_sky(p, 20, -90, 118, 208, weather_fx.sky_key(), weather.current(), seed=3)   # 窗外：時段與天氣
+        p.fillRect(QRectF(20, -90, 98, 298), C("#0a0806", 70))                                        # 隔著百葉，暗一點
+        p.restore()
+        self.paint_blinds(p, pal)
         # 吊掛的菜單看板（四塊；第二塊是熱賣前三，第一、三塊畫一杯飲品，第四塊是其他品項）
         title, top3 = self.stats.top_drinks(3)
         for i, (bx, by, bw, bh) in enumerate(menu_boards()):
@@ -1709,8 +1723,9 @@ class ShopRenderer:
             ink = C("#3a2a1e") if light else C("#efe6d4")
             sub = C("#7a6a56") if light else C("#c8b8a0")
             if i in (0, 2):                                                 # 品項清單
-                keys = [k for k, _n in top3] if i == 0 and top3 else ["espresso", "americano", "latte", "cappuccino"]
-                head = T(title) if i == 0 and top3 else "COFFEE"
+                hot = i == 0 and len(top3) >= 3                             # 賣過三種以上才寫熱賣，不然看板幾乎是空的
+                keys = [k for k, _n in top3] if hot else ["espresso", "americano", "latte", "cappuccino"]
+                head = T(title) if hot else "COFFEE"
                 if i == 2:
                     keys, head = ["iced_americano", "iced_latte", "mocha", "flat_white"], "MILK & ICE"
                 f = QFont(self.ui, 6.5)
@@ -1748,19 +1763,37 @@ class ShopRenderer:
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.drawImage(rect, img)
         p.restore()
-        self.paint_back_gear(p, W, bt)
+        self.paint_back_gear(p, W, bt, rect.right())
         self.paint_decor_wall(p, W, top, sel, bt)
+
+    def paint_blinds(self, p, pal):
+        p.setPen(QPen(C(pal["blind"], 200), 3))
+        for y in range(-86, 206, 9):
+            p.drawLine(QPointF(20, y), QPointF(118, y))
+        p.setPen(Qt.NoPen)
+
+    def paint_counter_rain(self, p):
+        """下雨時百葉窗外的雨絲與閃電（每格畫；畫完補畫百葉蓋在上面）"""
+        kind = weather.current()
+        if not weather.wet(kind):
+            return
+        p.save()
+        p.setPen(Qt.NoPen)
+        weather_fx.paint_precip(p, 20, -90, 118, 208, kind, seed=3, scale=0.8)
+        self.paint_blinds(p, self.decor_look()[1])
+        p.restore()
 
     def room_key(self, W, sel):
         """paint_room 畫出來的東西取決於這些：任何一項變了，快取的店面圖層才重畫"""
         title, top3 = self.stats.top_drinks(3)
         clock = time.localtime().tm_min if "art_clock" in sel["paintings"] else None   # 掛鐘每分鐘走一格
-        return (W, self.decor_look_key(), title, tuple(top3), i18n_lang(), self.showcase_machine().key,
-                tuple(self.back_gear_shown()), clock, self.rack_kinds())
+        return (W, self.decor_look_key(), title, tuple(top3), i18n_lang(), self.showcase_machine().key, self.festival_decor_key(),
+                tuple(self.back_gear_shown()), clock, self.rack_kinds(), weather_fx.sky_key(), weather.current())
 
     def front_key(self, W):
         """paint_counter_body（不含星等）＋ paint_decor_counter 取決於這些"""
-        return (W, self.decor_look_key(), i18n_lang(), tuple(self.dessert_stock().items()), tuple(self.bean_window_items()))
+        return (W, self.decor_look_key(), i18n_lang(), tuple(self.dessert_stock().items()), tuple(self.bean_window_items()),
+                self.festival_decor_key())
 
     def cached_layer(self, p, slot, key, paint, base=None):
         """櫃檯畫面不會動的部分：畫成跟畫面一樣大的透明圖層，key 沒變就直接貼上（每格省下整個店面的向量繪圖）。
@@ -1796,30 +1829,35 @@ class ShopRenderer:
         """牆上與後檯的裝潢：掛畫、吊燈、霓虹招牌、植物（後檯的小盆栽、天花板的吊蘭）"""
         for (x, kind) in zip(PAINT_X, sel["paintings"]):
             paint_painting(p, kind, x, PAINT_Y)
-        if sel["lighting"] in ("pendant", "industrial", "lantern", "edison"):
+        if sel["light"] in ("pendant", "industrial", "lantern", "edison"):
             p.save()
             clip = QPainterPath()                                           # 吊燈的線從看板後面經過，不要蓋到看板上的字
             clip.addRect(QRectF(-W, -2 * TOP_PAD, 3 * W, 4 * W))
             for bx, by, bw, bh in menu_boards():
                 clip = clip.subtracted(rrect(bx - 5, by - 5, bx + bw + 5, by + bh + 5, 4))
             p.setClipPath(clip, Qt.IntersectClip)
-            paint_lamps(p, sel["lighting"], W)
+            paint_lamps(p, sel["light"], W)
             p.restore()
-        elif sel["lighting"] == "fairy":
+        elif sel["light"] == "fairy":
             paint_fairy_lights(p, 150, W - 150, -96)
-        elif sel["lighting"] == "neon_sign":
+        elif sel["light"] == "neon_sign":
             paint_neon_sign(p, W - 150, 72)
         for key, hang, i in decor.plant_spots(sel["plants"]):
             if hang:
                 paint_plant(p, key, (146, W - 44)[i], -52)                   # 天花板的吊盆：窗邊、甜點櫃上方
             elif i < 2:
-                paint_plant(p, key, (48, 100)[i], bt)                        # 後檯左邊（窗下面）
+                paint_plant(p, key, self.window_plant_x()[i], bt)            # 後檯左邊（窗下面）
+
+    def window_plant_x(self):
+        """窗下後檯兩盆植物的 x：節日期間中間擺節日裝飾，植物往兩邊讓（春節的裝飾掛在牆上，不用讓）"""
+        return (48, 100) if self.festival_decor_key() in (None, "spring_festival") else (20, 134)
 
     def paint_decor_counter(self, p, W, top, sel):
         """前櫃檯檯面左段的植物（位置 2、3）"""
+        fest = self.festival_decor_key()
         for key, hang, i in decor.plant_spots(sel["plants"]):
             if not hang and i >= 2:
-                paint_plant(p, key, (66, 124)[i - 2], top)
+                paint_plant(p, key, ((146, 190) if fest else (66, 124))[i - 2], top)   # 節日期間讓到節日擺飾的右邊
 
     def paint_back_drawers(self, p, x0, x1, y0, y1, pal):
         """後檯檯面下的收納抽屜（立面，下緣被前櫃檯擋住）：預設是暖木抽屜＋黃銅把手（使用者選的 A 方案），配色看「後檯櫃子」裝潢（pal 的 cab、cab_line、handle）"""
@@ -1876,6 +1914,10 @@ class ShopRenderer:
         k = min(118 / max(1, mach.height()), 250 / max(1, mach.width()), (right - left) / max(1, iw))
         return img, QRectF(left, bt + 0.5 - ground * k, iw * k, ih * k)
 
+    def showcase_right(self, W):
+        """後檯那組咖啡機（含配料架）的右端"""
+        return self.showcase_place(self.showcase_machine(), self.decor_look()[0], W, COUNTER_TOP - 64)[1].right()
+
     def layout_preview(self, width, dpr=1.0):
         """櫃檯畫面整張畫成一張圖（紀錄視窗「佈置」分頁的預覽）：寬度 width 邏輯像素，圖本身依 dpr 產生"""
         from PySide6.QtGui import QImage
@@ -1889,14 +1931,17 @@ class ShopRenderer:
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.scale(k, k)
         p.translate(0, TOP_PAD)
-        self.paint_counter(p)
+        self.paint_counter(p, crowd=False)                                  # 預覽只看裝潢（也不推進客人的動畫）
         p.end()
         return img
 
     def back_gear_shown(self):
-        """POS 後方檯面要擺出來的新解鎖設備（店鋪等級解鎖了、右鍵「後檯顯示新設備」沒關掉的），依解鎖順序"""
+        """POS 後方檯面要擺出來的設備（沖煮方式要店鋪等級解鎖、烘豆機要買了；佈置分頁沒關掉的），依解鎖順序"""
         off = self.cfg.get("back_gear_off", [])
-        return [k for k in BACK_GEAR if k not in off and self.method_open(k)]
+        return [k for k in BACK_GEAR if k not in off and self.back_gear_open(k)]
+
+    def back_gear_open(self, k):
+        return self.roaster_owned() if k == "roaster" else self.method_open(k)
 
     def back_gear_images(self, kinds):
         """後檯設備的圖 {key: 圖}（手沖旁邊一定有手沖磨豆機）：整組依 kinds 快取"""
@@ -1912,30 +1957,72 @@ class ShopRenderer:
             self._back_gear_cache = cache = ((tuple(kinds), ratio), imgs)
         return cache[1]
 
-    def paint_back_gear(self, p, W, bt):
+    def paint_back_gear(self, p, W, bt, mach_right=0.0):
         """POS 後方的後檯：新解鎖的沖煮設備（手沖＋磨豆機、冰滴塔、摩卡壺、虹吸壺）從右邊排起，站在後檯桌面上；
-        POS 螢幕與右邊的甜點櫃在前面，會擋住一部分（像是放在它們後面）"""
-        kinds = self.back_gear_shown()
-        if not kinds:
+        POS 螢幕與右邊的甜點櫃在前面，會擋住一部分（像是放在它們後面）。
+        買了的烘豆機放在 POS 螢幕左邊（使用者 2026-11-07），不能蓋到後檯的咖啡機組（右端 mach_right，含配料架）：
+        空位不夠就縮小（最低 ROASTER_MIN_H），還是放不下（雙頭機那種寬的機組）就排到右邊那組最前面"""
+        rects = self.back_gear_layout(W, bt, mach_right)[0]
+        if not rects:
             return
-        imgs = self.back_gear_images(kinds)
-        order = [k for k in ("pourover", "grinder", "colddrip", "moka", "siphon") if k in imgs]
-        left, right = self.pos_x(W) - 40, W - 24
-        gap = 12
-        size = {o: logical_size(imgs[o]) for o in order}
-        k = min(0.62, (right - left - gap * (len(order) - 1)) / max(1, sum(size[o][0] for o in order)))
-        hmax = 112
-        k = min(k, *(hmax / max(1, size[o][1]) for o in order))
-        x = right
+        imgs = self.back_gear_images(self.back_gear_shown())
         p.save()
         p.setRenderHint(QPainter.SmoothPixmapTransform)
-        for o in reversed(order):
-            im = imgs[o]
-            w, h = size[o][0] * k, size[o][1] * k
-            x -= w
-            p.drawImage(QRectF(x, bt + 1 - h, w, h), im)
-            x -= gap
+        for o, r in rects:
+            p.drawImage(r, imgs[o])
         p.restore()
+
+    def back_gear_layout(self, W, bt, mach_right=0.0):
+        """後檯設備的位置：([(key, QRectF)], 留給店貓的空位 (貓窩中心 x, 坐著的中心 x))；右邊沒有設備時空位是 None。
+        貓在甜點櫃頂上、畫在設備前面，所以手沖組右邊空出貓窩、冰滴塔右邊空出一隻貓的寬度，貓睡著、坐著都不會擋住器具；
+        寬度不夠（烘豆機也排到右邊時）只空貓窩那一格，坐著的中心 x 是 None。設備都排在 POS 螢幕右邊，不會被螢幕蓋住"""
+        kinds = self.back_gear_shown()
+        if not kinds:
+            return [], None
+        imgs = self.back_gear_images(kinds)
+        rects = []
+        order = [k for k in ("pourover", "grinder", "colddrip", "moka", "siphon") if k in imgs]
+        if "roaster" in imgs:
+            w, h = logical_size(imgs["roaster"])
+            right = self.pos_x(W) - 75 - 10                                  # POS 螢幕（寬 150）的左邊
+            room = right - (mach_right + 12)
+            k = min(ROASTER_BACK_H / max(1, h), room / max(1, w))
+            if k * h >= ROASTER_MIN_H:
+                rects.append(("roaster", QRectF(right - w * k, bt + 1 - h * k, w * k, h * k)))
+            else:
+                order.insert(0, "roaster")
+        if not order:
+            return rects, None
+        left, right = self.pos_x(W) + 75 + 6, W - 24
+        gap = 8
+        sit, bed = CAT_GAP * self.cat_size(), BED_GAP * max(1.0, self.cat_size())
+        n_bed = sum(o in ("roaster", "pourover", "grinder") for o in order)     # 貓窩左邊有幾項
+        n_sit = n_bed + ("colddrip" in order)
+        size = {o: logical_size(imgs[o]) for o in order}
+        hmax = 112
+
+        def fit(cat_w, n):                                                      # 空出 cat_w（n 格）時設備的縮放
+            return min(0.62, (right - left - cat_w - gap * (len(order) - 1 + n)) / max(1, sum(size[o][0] for o in order)),
+                       *(hmax / max(1, size[o][1]) for o in order))
+        k = fit(sit + bed, 2)
+        if k < 0.55:                                                            # 太擠：貓睡、坐用同一格
+            k, n_sit = fit(bed, 1), -1
+        sit_x = None
+        x = right
+        for i in range(len(order), -1, -1):                                     # 從右邊排起；第 i 項左邊、第 i−1 項右邊的空位
+            if i == n_sit:
+                sit_x = x - sit / 2
+                x -= sit + gap
+            if i == n_bed:
+                bed_x = x - bed / 2
+                x -= bed + gap
+            if i:
+                o = order[i - 1]
+                w, h = size[o][0] * k, size[o][1] * k
+                x -= w
+                rects.append((o, QRectF(x, bt + 1 - h, w, h)))
+                x -= gap
+        return rects, (bed_x, sit_x)
 
     def counter_left(self, W):
         """前櫃檯的左端（整排櫃檯）"""
@@ -2034,8 +2121,8 @@ class ShopRenderer:
         shown = dessert_layout(self.dessert_stock(), per * len(ys))
         if not shown:
             p.setFont(QFont(self.ui, 7))
-            p.setPen(C("#5a5448", 200))
-            p.drawText(QRectF(cx0, top - 74, cx1 - cx0, 70), Qt.AlignCenter, T("櫥窗是空的：到商店「甜點」進貨"))
+            p.setPen(C("#d8ccb8", 170))                                     # 寫在兩層層板之間，不被層板劃過
+            p.drawText(QRectF(cx0, ys[0] + 3, cx1 - cx0, ys[1] - ys[0] - 3), Qt.AlignCenter, T("櫥窗是空的：到商店「甜點」進貨"))
             p.setPen(Qt.NoPen)
         for i, kind in enumerate(shown):                                    # 有庫存的甜點才擺（一種最多擺 DESSERT_SHOWN 個）
             paint_dessert(p, kind, cx0 + 16 + 30 * (i % per), ys[i // per])
@@ -2058,7 +2145,7 @@ class ShopRenderer:
         if not items:
             p.setFont(QFont(self.ui, 7))
             p.setPen(C("#d8ccb8", 170))
-            p.drawText(QRectF(cx0, top + 18, cx1 - cx0, 72), Qt.AlignCenter, T("店裡還沒有庫存的豆子"))
+            p.drawText(QRectF(cx0, ys[0] + 3, cx1 - cx0, ys[1] - ys[0] - 3), Qt.AlignCenter, T("店裡還沒有庫存的豆子"))
             p.setPen(Qt.NoPen)
             return
         per = BEAN_SLOTS // 2
@@ -2078,7 +2165,7 @@ class ShopRenderer:
                 self.fit_text(p, QRectF(x + 26, y - 10, slot - 26, 9), T("開封中"), tiny)
             p.setPen(Qt.NoPen)
 
-    def paint_counter(self, p):
+    def paint_counter(self, p, crowd=True):
         """櫃檯畫面（場景座標）：木質櫃檯、現代 POS（平板、刷卡機、收據機）、做好的杯子"""
         W = self._scene_w
         top = COUNTER_TOP
@@ -2088,10 +2175,13 @@ class ShopRenderer:
         fest = self.festival_decor_key()
         # 店面與前櫃檯不會動，畫成快取圖層；節日裝飾（聖誕燈、煙火會動）、星等每格照畫
         self.cached_layer(p, "room", self.room_key(W, sel), lambda q: self.paint_room(q, W, top), base=ROOM_BASE)   # 店面：牆、窗、菜單看板、層架、後檯
+        self.paint_counter_rain(p)
         if fest:
             paint_festival_wall(p, fest, W, top - 64, top)
         self.cached_layer(p, "front", self.front_key(W), lambda q: (self.paint_counter_body(q, W, top),   # 整排前櫃檯（右段是甜點櫃）
                                                                     self.paint_decor_counter(q, W, top, sel)))
+        self.paint_counter_cat(p, W, preview=not crowd)                     # 甜點櫃上的貓窩與店貓
+        self.paint_counter_bird(p, W, preview=not crowd)                    # 看板右邊的鳥鞦韆
         x0, cups_x = self.counter_left(W), CUPS_X
         self.paint_shop_stars(p, x0 + 38, top + 66)
         p.setPen(Qt.NoPen)
@@ -2130,6 +2220,8 @@ class ShopRenderer:
                         p.scale(COUNTER_CUP_K, COUNTER_CUP_K)
                         self.paint_ready_cup(p, c, 0.0, 0.0, a)
                         p.restore()
+        if crowd:                                                           # 櫃檯前的客人（站在櫃檯前面，畫在檯面的東西之後；佈置預覽不畫）
+            self.paint_counter_crowd(p, W)
         # 收錢時飄出來的金額
         px = self.pos_x(W)                                                  # 金額飄在店員的大螢幕上面
         for fl in self.reg_floats:
@@ -2146,6 +2238,146 @@ class ShopRenderer:
                 p.setPen(C("#f6e6b0", int(255 * a)))
                 p.drawText(QRectF(px - 80, y + 2, 160, 14), Qt.AlignCenter, T("小費 +{m}", m=money(fl["tip"])))
         p.restore()
+
+    # ───────────── 櫃檯前的客人 ─────────────
+    def counter_crowd(self, W):
+        """櫃檯前站著的客人 [{key, o 訂單, n 同一張單的第幾位, x, reach 伸手 0–1, hand 手伸到哪（場景座標）, side 哪隻手, card}]：
+        一杯一位（跟座位一樣）。還沒付錢的排隊：第一組站在刷卡機右邊（刷卡時伸左手），後面的往右排在甜點櫃前；
+        付了錢的在櫃檯左邊（從最左邊往右排）等取餐，交付時輪到的那位走到自己的杯子左邊伸右手拿"""
+        ck, d = self.checkout, self.delivery
+        seen = set()
+
+        def unserved(x):                                                    # 付了錢還沒取餐：revealed 預設 True，做好時才設成 False，所以等待中、製作中也要算
+            return not x.revealed or x.state in ("waiting", "making")
+
+        def grp(xs):
+            g = [x for x in xs if x is not None and id(x) not in seen]   # 測試直接放的杯子可能沒有訂單
+            seen.update(id(x) for x in g)
+            return g
+        line, wait = [], []
+        if ck is not None and ck["i"] < len(ck["parties"]):
+            line.append(grp(ck["parties"][ck["i"]]["orders"]))             # 正在刷卡的這一組
+        if d is not None:
+            wait += [grp(pt["orders"]) for pt in d["parties"][d["i"]:]]     # 正在交付的（第一組最靠近杯子）
+        wait += [grp(pt["orders"]) for pt in self.pending_deliveries]
+        wait += [grp([c.get("order")]) for c in self.ready]
+        for x in [self.order] + self.queue:
+            if x is None or id(x) in seen:
+                continue
+            g = x.party or [x]
+            if not x.paid and x.state == "waiting":
+                line.append(grp([y for y in g if not y.paid and y.state == "waiting"]))
+            elif x.paid and unserved(x):
+                wait.append(grp([y for y in g if y.paid and unserved(y)]))
+        out = []
+        top = COUNTER_TOP
+        kx = self.pos_x(W) + 104                                            # 刷卡機
+        x0 = kx + 0.3 * CROWD_S                                             # 第一位站在刷卡機右邊，用左手刷卡（手不會蓋到 POS 螢幕）
+        flat = [(o, n) for g in line for o in g for n in [party_index(o)]]
+        gap = min(CROWD_GAP, (W - 30 - x0) / max(1, len(flat) - 1))
+        for j, (o, n) in enumerate(flat):
+            pay = j == 0 and ck is not None and ck["phase"] == "pay" and ck["i"] < len(ck["parties"])
+            out.append({"key": id(o), "o": o, "n": n, "x": x0 + gap * j, "reach": 1.0 if pay else 0.0,
+                        "hand": (kx + 3, top - 24), "side": -1, "card": True})
+            pet = None if j == 0 or not hasattr(self, "cat") else self.cat_petting(id(o))
+            if pet is not None:                                             # 熟客摸甜點櫃上的店貓：右手伸到貓背上
+                out[-1].update(reach=1.0, hand=pet, side=1)
+        limit, pick = self.seat_sign_left(W) - 0.35 * CROWD_S, None         # 等取餐的站在櫃檯左邊，從最左邊往右排
+        if d is not None and d["i"] < len(d["parties"]):                     # 交付中：輪到的那位走到自己的杯子左邊，用右手拿
+            allc = [c for pt in d["parties"] for c in pt["cups"]]
+            cups_x = max(CUPS_X, self.seat_sign_left(W) - 8 - sum(counter_gap(c) for c in allc))
+            before = [c for pt in d["parties"][:d["i"]] for c in pt["cups"]]
+            first = d["parties"][d["i"]]["cups"][0]
+            cx = cups_x + sum(counter_gap(c) for c in before) + counter_gap(first) / 2
+            hand, take = (cx, top - 8), 0.0
+            if d["phase"] == "pickup":                                      # 伸手握住杯子，跟著杯子往右上拿起來（paint_counter 的 pickup 動畫）
+                k = d["k"]
+                hand = (cx + 18 * k, top - 8 - 30 * k)
+                take = clamp(k * 3, 0, 1) * (1.0 if k < 0.85 else (1 - k) / 0.15)
+            pick = (cx - 0.32 * CROWD_S, hand, take)
+            limit = min(limit, cups_x - 0.4 * CROWD_S)                      # 其他人不擋到櫃檯上的杯子
+        flat = [(o, n) for g in wait for o in g for n in [party_index(o)]]
+        if pick is not None and flat:
+            o, n = flat.pop(0)
+            out.append({"key": id(o), "o": o, "n": n, "x": pick[0], "reach": pick[2], "hand": pick[1], "side": 1, "card": False})
+        left = self.counter_left(W) + 0.3 * CROWD_S
+        gap = clamp((limit - left) / max(1, len(flat) - 1), 0.0, CROWD_GAP)
+        for j, (o, n) in enumerate(flat):
+            out.append({"key": id(o), "o": o, "n": n, "x": left + gap * j, "reach": 0.0, "hand": None, "side": 1, "card": False})
+        return out
+
+    def crowd_moving(self):
+        """櫃檯前有客人還在走動或淡入淡出（幀率維持 ACTIVE）"""
+        return any(abs(g["x"] - g["tx"]) > 0.5 or abs(g["a"] - g["ta"]) > 0.01 for g in getattr(self, "_crowd", {}).values())
+
+    def paint_counter_crowd(self, p, W):
+        """畫櫃檯前的客人（背對我們站著，頭和肩膀高過檯面）：位置與透明度用真實時間慢慢走過去、淡入淡出；
+        取餐的往左走去座位、等不及的往右走掉"""
+        if not self.business():
+            return
+        now = time.perf_counter()
+        dt = now - getattr(self, "_crowd_t", 0.0)
+        self._crowd_t = now
+        jump = dt > 1.0                                                     # 剛切回櫃檯畫面：直接站到該站的位置
+        dt = min(dt, 0.1)
+        st = self.__dict__.setdefault("_crowd", {})
+        live = set()
+        for c in self.counter_crowd(W):
+            live.add(c["key"])
+            g = st.get(c["key"])
+            if g is None:
+                g = st[c["key"]] = {"x": c["x"] if jump else c["x"] + 90, "a": 0.0, "reach": 0.0, "o": c["o"],
+                                    "lk": people.look_of(people.seed_of(c["o"].name, c["n"]))}
+            g["tx"], g["ta"], g["tr"] = c["x"], 1.0, c["reach"]
+            if c["hand"] is not None:
+                g["hand"], g["side"], g["card"] = c["hand"], c["side"], c["card"]
+        for key, g in list(st.items()):
+            if key not in live and g["ta"] > 0:                             # 走了：拿到飲品的往左（座位、門口），沒拿到的往右
+                g["ta"], g["tr"] = 0.0, 0.0
+                g["tx"] = g["x"] + (-120 if g["o"].revealed and g["o"].rec is not None else 120)
+            if jump:
+                g["x"], g["a"], g["reach"] = g["tx"], g["ta"], g["tr"]
+            else:
+                g["x"] += clamp(g["tx"] - g["x"], -CROWD_WALK * dt, CROWD_WALK * dt)
+                g["a"] += clamp(g["ta"] - g["a"], -2.2 * dt, 2.2 * dt)
+                g["reach"] += clamp(g["tr"] - g["reach"], -4.0 * dt, 4.0 * dt)
+            if g["ta"] == 0.0 and g["a"] <= 0.0:
+                del st[key]
+        floor = CROWD_FLOOR
+        shown = [g for g in sorted(st.values(), key=lambda g: (g["ta"], g["x"])) if g["a"] > 0.01]   # 要走的先畫（在後面）
+        for g in shown:                                                     # 貼著櫃檯站：人影落在櫃檯前板上
+            sh = QRadialGradient(QPointF(g["x"] + 6, COUNTER_TOP + 70), 0.42 * CROWD_S)
+            sh.setColorAt(0, C("#000000", int(70 * clamp(g["a"], 0, 1))))
+            sh.setColorAt(1, C("#000000", 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(sh))
+            p.drawEllipse(QPointF(g["x"] + 6, COUNTER_TOP + 70), 0.36 * CROWD_S, 0.5 * CROWD_S)
+        for g in shown:
+            walking = abs(g["tx"] - g["x"]) > 0.5
+            bob = -abs(math.sin(now * 8 + g["lk"]["phase"])) * 3.0 if walking else 0.0
+            hand = g.get("hand")
+            if hand is not None:                                            # 手要伸到的地方：場景座標換成這個人的公尺座標
+                hand = ((hand[0] - g["x"]) / CROWD_S, (floor + bob - hand[1]) / CROWD_S)
+            args = (g["lk"], now, g["reach"], hand, g.get("side", 1), g.get("card", False) and g.get("side", 1) < 0 and g["reach"] > 0.3)
+            a = clamp(g["a"], 0, 1)
+            if a >= 0.99:
+                people.paint_stand_back(p, g["x"], floor + bob, CROWD_S, *args)
+                continue
+            # 淡入淡出：整個人先畫成一張圖再調透明度（直接半透明畫，手臂、頭髮會透出身體）
+            k = abs(p.worldTransform().m11()) * p.device().devicePixelRatioF()
+            x0, y0, w, h = g["x"] - 0.5 * CROWD_S, floor + bob - 2.0 * CROWD_S, CROWD_S, 2.1 * CROWD_S
+            img = QImage(int(w * k) + 2, int(h * k) + 2, QImage.Format_ARGB32_Premultiplied)
+            img.setDevicePixelRatio(k)
+            img.fill(Qt.transparent)
+            q = QPainter(img)
+            q.setRenderHint(QPainter.Antialiasing)
+            q.translate(-x0, -y0)
+            people.paint_stand_back(q, g["x"], floor + bob, CROWD_S, *args)
+            q.end()
+            p.save()
+            p.setOpacity(p.opacity() * a)
+            p.drawImage(QPointF(x0, y0), img)
+            p.restore()
 
     def pos_pending(self):
         """櫃檯畫面沒在結帳時：目前這位客人點的單（還在等、還沒開始做）給 POS 顯示；沒有就 None"""
@@ -2238,11 +2470,9 @@ class ShopRenderer:
             dd = self.stats.day()
             big = QFont(self.ui, 12)
             big.setBold(True)
-            p.setFont(big)
-            p.setPen(C(pl["muted"]))
-            p.drawText(QRectF(cx - sw / 2, sy + 22, sw, 24), Qt.AlignCenter, T("今日 {m}", m=money(dd["revenue"])))
-            p.setFont(f)
-            p.drawText(QRectF(cx - sw / 2, sy + 58, sw, 20), Qt.AlignCenter, T("小費 {m}", m=money(dd["tips"])))
+            p.setPen(C(pl["muted"]))                                        # 金額很大時縮小字級，左右留邊
+            self.fit_text(p, QRectF(cx - sw / 2 + 10, sy + 22, sw - 20, 24), T("今日 {m}", m=money(dd["revenue"])), big, Qt.AlignCenter)
+            self.fit_text(p, QRectF(cx - sw / 2 + 10, sy + 58, sw - 20, 20), T("小費 {m}", m=money(dd["tips"])), f, Qt.AlignCenter)
         # 刷卡機
         kx = self.pos_x(W) + 104
         p.setPen(Qt.NoPen)
@@ -2347,7 +2577,7 @@ class ShopRenderer:
         d = self.report_card["data"]
         lines = self.report_lines(d)
         lh = {"head": 19, "sub": 12.5, "row": 13.5, "text": 13.5, "dash": 8, "bar": 9, "hint": 14}
-        h = 14 + sum(lh[k] for _, _, k in lines)
+        h = 20 + sum(lh[k] for _, _, k in lines)                     # 最下面多留倒數條的位置
         w = REPORT_W
         x0 = self._scene_w / 2 - w / 2
         y0 = TOP_PAD + WIN_H / 2 - h / 2 - 20 + (1 - a) * 26        # 從下面往上滑出來
@@ -2406,7 +2636,17 @@ class ShopRenderer:
                 if right:
                     p.drawText(rect, Qt.AlignRight | Qt.AlignVCenter, right)
             y += hh
+        t = time.perf_counter() - self.report_card["t0"]              # 倒數條：剩下的時間從右往左縮短
+        left = clamp(1 - t / REPORT_SEC, 0, 1)
+        p.setPen(Qt.NoPen)
+        p.fillRect(QRectF(14, y + 1, w - 28, 2), C("#e2d8c2"))
+        p.fillRect(QRectF(14, y + 1, (w - 28) * left, 2), C("#b8ab92"))
         p.restore()
+
+
+def party_index(o):
+    """o 是同一張單的第幾位（比對用 is：內容一樣的單 == 會相等）"""
+    return next((i for i, y in enumerate(o.party or ()) if y is o), 0)
 
 
 def counter_gap(c):

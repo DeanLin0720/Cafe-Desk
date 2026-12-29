@@ -18,7 +18,7 @@ import json
 import os
 import sqlite3
 
-from . import paths, ingredients
+from . import paths, ingredients, decor
 from .festivals import today, FESTIVALS
 from .growth import level_of
 
@@ -60,6 +60,17 @@ ACHIEVEMENTS = [
     ("bags_10", "豆子愛好者", "開過 10 包豆子"),
     ("bags_50", "咖啡豆大戶", "開過 50 包豆子"),
     ("bags_150", "豆子消耗大王", "開過 150 包豆子"),
+    ("roast_first", "自家烘焙", "用烘豆台烘好第一批咖啡豆"),
+    ("roast_10", "烘豆學徒", "烘好 10 批咖啡豆"),
+    ("roast_50", "烘豆師", "烘好 50 批咖啡豆"),
+    ("roast_150", "烘豆大師", "烘好 150 批咖啡豆"),
+    ("roast_90", "漂亮的曲線", "烘出一批 90 分以上的豆子"),
+    ("roast_trio", "淺中深", "同一種生豆烘過淺焙、中焙、深焙"),
+    ("exp_first", "擴店", "第一次擴店（商店「擴店」）"),
+    ("exp_all", "夢想店面", "四區全部擴建完成"),
+    ("lot_first", "精選批次", "烘一批每週精選的限量生豆"),
+    ("lot_6", "尋豆師", "烘過 6 款不同的限量生豆"),
+    ("lot_all", "豆單收藏家", "每一款限量生豆都烘過"),
     ("ing_30", "備料新手", "營業中用掉 30 份食材（牛奶、醬料、鮮奶油…）"),
     ("ing_150", "原料大戶", "營業中用掉 150 份食材"),
     ("ing_500", "食材消耗狂人", "營業中用掉 500 份食材"),
@@ -112,6 +123,7 @@ TIER_GROUPS = {
     "no_walkout": (("no_walkout", 20), ("no_walkout_30", 50), ("no_walkout_50", 100)),
     "shop": (("shop_3", 3), ("shop_6", 6), ("shop_10", 10)),
     "bags": (("bags_10", 10), ("bags_50", 50), ("bags_150", 150)),         # 開過幾包豆子（消耗咖啡豆）
+    "roasts": (("roast_10", 10), ("roast_50", 50), ("roast_150", 150)),    # 烘好幾批豆子（烘豆台）
     "dessert": (("dessert_10", 10), ("dessert_50", 50), ("dessert_200", 200)),   # 營業中賣出幾個甜點
     "ing": (("ing_30", 30), ("ing_150", 150), ("ing_500", 500)),           # 營業中用掉幾份食材
     # 兩級的（2026-10-23 整理：原本是兩個單項成就）
@@ -121,10 +133,12 @@ TIER_GROUPS = {
 # 成就頁的分類：(標題, key…)；分級成就用組裡任一個 key
 ACH_SECTIONS = (
     ("營業", ("first_cup", "ten_cups", "busy_day", "good_business", "no_walkout", "serve_30", "tips_500", "rush",
-             "to_go_20", "dine_in_50", "size_l_20", "party_3", "seats_full", "duo_pair", "shop_3")),
+             "to_go_20", "dine_in_50", "size_l_20", "party_3", "seats_full", "duo_pair", "shop_3",
+             "exp_first", "exp_all")),
     ("手藝", ("perfect", "streak", "regulars", "picky", "fresh", "rosetta", "art_trio", "machines_90", "together")),
     ("收集", ("all_drinks", "festival", "all_machines", "plant_milk", "world_3", "bags_10", "ing_30", "ing_all", "dessert_10", "dessert_all", "dessert_full")),
     ("沖煮方式", ("first_pourover", "pourover_90", "bloom", "cold_drip", "moka_85", "siphon_85", "all_methods")),
+    ("烘豆", ("roast_first", "roast_10", "roast_90", "roast_trio", "lot_first", "lot_6", "lot_all")),
     ("日常", ("daily_7", "clean", "early_bird", "night_owl")),
 )
 TIER_OF = {key: (group, level) for group, tiers in TIER_GROUPS.items() for level, (key, _) in enumerate(tiers)}
@@ -193,10 +207,24 @@ def _sign(prev, values):
     return hmac.new(_KEY, msg.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def expansion_all(owned):
+    from .expansion import ORDER
+    return set(ORDER) <= set(owned)
+
+
+def lot_all(roasts):
+    """每一款限量生豆（beans.LOTS）都烘過"""
+    from .beans import LOTS
+    return set(LOTS) <= {r[0] for r in roasts}
+
+
 def _empty():
     return {"days": {}, "achievements": {}, "streak": 0, "total": 0, "orders_good": 0, "revenue_total": 0,
             "order_total": 0, "order_streak": 0,     # 成就只算為客人做的杯子（訂單）
             "bean_stock": {},                        # 各種豆子庫存的包數（商店買的 bean_buy 減開包的 bean_use）
+            "green_stock": {},                       # 生豆庫存的批數（商店買的 green_buy 減烘豆台用掉的 green_use）
+            "roasts": [],                            # 烘好的每一批 [產地, 烘焙度, 分數]（roast 事件）
+            "lot_buys": [],                          # 限量生豆的購買 [key, 日期]（每週限購看這個）
             "dessert_sold": {}, "dessert_bought": {}, "dessert_spent": 0,   # 甜點：各種賣出的個數、進貨的盤數、進貨花費
             "ing_used_by": {},                       # 各種食材營業中用掉的份數累計（圖鑑與消耗成就）
             "ing_stock": dict(ingredients.START_STOCK),   # 各種食材庫存的份數（開局送的＋商店買的 ing_buy 減營業用掉的 ing_use）
@@ -207,6 +235,7 @@ def _empty():
             "order_dine": 0, "order_large": 0, "order_drinks": {},       # 內用、大杯的訂單杯數（有記大中小杯的新紀錄才算）
             "order_col": {"art": {}, "drinks": [], "machines": [], "milks": [], "origins": [], "machine_best": {}},
             "spent": 0, "owned": [],                 # 商店：花掉的錢、買過的一次性升級（store.py）
+            "refunded": 0,                           # 不賣了的舊裝潢（decor.RETIRED）退回錢包的錢
             "collection": {"art": {}, "drinks": {}, "machines": [], "milks": [], "origins": [], "cleaned": [],
                            "machine_best": {}, "bags": 0}}
 
@@ -318,6 +347,12 @@ class Stats:
                 self._apply_bean_buy(ev["value"])
             elif ev["kind"] == "bean_use":
                 self.data["bean_stock"][ev["value"]] = max(0, self.data["bean_stock"].get(ev["value"], 0) - 1)
+            elif ev["kind"] == "green_buy":
+                self._apply_green_buy(ev["value"], ev.get("day"))
+            elif ev["kind"] == "green_use":
+                self.data["green_stock"][ev["value"]] = max(0, self.data["green_stock"].get(ev["value"], 0) - 1)
+            elif ev["kind"] == "roast":
+                self._apply_roast(ev["value"])
             elif ev["kind"] == "ing_buy":
                 self._apply_ing_buy(ev["value"])
             elif ev["kind"] == "ing_use":
@@ -544,6 +579,73 @@ class Stats:
         self.data["bean_stock"][origin] -= 1
         return True
 
+    # ───────────── 生豆與烘豆（roast.py） ─────────────
+    def _apply_green_buy(self, value, day=None):
+        """events 的 green_buy 值是「產地:價格」：花錢、生豆庫存加一批；限量生豆（"lot." 開頭）另外記購買日（每週限購）"""
+        origin, _, price = str(value).rpartition(":")
+        try:
+            self.data["spent"] += int(price)
+        except ValueError:
+            return
+        self.data["green_stock"][origin] = self.data["green_stock"].get(origin, 0) + 1
+        if origin.startswith("lot."):
+            self.data["lot_buys"].append([origin, str(day or today().isoformat())])
+
+    def lot_bought(self, key, week):
+        """這一週（roast.week_key）已經買了幾批這款限量生豆"""
+        n = 0
+        for k, d in self.data["lot_buys"]:
+            try:
+                y, w, _ = datetime.date.fromisoformat(d).isocalendar()
+            except ValueError:
+                continue
+            if k == key and f"{y}-W{w:02d}" == week:
+                n += 1
+        return n
+
+    def record_green_buy(self, origin, price):
+        """商店買一批生豆（有簽章）；餘額不夠時回傳 False"""
+        if self.wallet() < price:
+            return False
+        value = f"{origin}:{int(price)}"
+        try:
+            self._insert("events", ("ts", "day", "kind", "value"), [stamp(), today().isoformat(), "green_buy", value])
+        except sqlite3.Error:
+            pass
+        self._apply_green_buy(value, today().isoformat())
+        return True
+
+    def record_green_use(self, origin):
+        """烘豆台倒進一批生豆（有簽章）；沒有庫存時回傳 False"""
+        if self.data["green_stock"].get(origin, 0) <= 0:
+            return False
+        try:
+            self._insert("events", ("ts", "day", "kind", "value"), [stamp(), today().isoformat(), "green_use", origin])
+        except sqlite3.Error:
+            pass
+        self.data["green_stock"][origin] -= 1
+        return True
+
+    def _apply_roast(self, value):
+        """events 的 roast 值是「產地:烘焙度:分數」"""
+        parts = str(value).split(":")
+        if len(parts) != 3:
+            return
+        try:
+            self.data["roasts"].append([parts[0], parts[1], int(parts[2])])
+        except ValueError:
+            pass
+
+    def record_roast(self, origin, level, score):
+        """烘好一批（有簽章）；回傳新解鎖的成就"""
+        value = f"{origin}:{level}:{int(round(score))}"
+        try:
+            self._insert("events", ("ts", "day", "kind", "value"), [stamp(), today().isoformat(), "roast", value])
+        except sqlite3.Error:
+            pass
+        self._apply_roast(value)
+        return self.check(None, ())
+
     def _apply_ing_buy(self, value):
         """events 的 ing_buy 值是「食材:價格」：花錢、庫存加一包的份數"""
         key, _, price = str(value).rpartition(":")
@@ -674,9 +776,13 @@ class Stats:
         """events 的 purchase 值是「品項:價格」"""
         key, _, price = str(value).rpartition(":")
         try:
-            self.data["spent"] += int(price)
+            price = int(price)
         except ValueError:
             return
+        if key in decor.RETIRED:                      # 舊版單獨賣的前櫃檯、櫃子、地板、牆面：換成整體風格後退錢
+            self.data["refunded"] += price
+            return
+        self.data["spent"] += price
         if key not in self.data["owned"]:
             self.data["owned"].append(key)
 
@@ -745,6 +851,7 @@ class Stats:
                 "streak": self.data["order_streak"], "regulars": self.data["orders_good"], "world": len(oc["origins"]),
                 "revenue": d["revenue"], "no_walkout": d["waited"] if d["walkouts"] == 0 else 0,
                 "shop": level_of(self.data["revenue_total"]), "bags": self.data["collection"]["bags"],
+                "roasts": len(self.data["roasts"]),
                 "ing": sum(self.data["ing_used_by"].values()),
                 "dessert": sum(self.data["dessert_sold"].values()),
                 "festival": sum(1 for k in oc["drinks"] if k in FESTIVAL_DRINKS),
@@ -789,6 +896,15 @@ class Stats:
             "to_go_20": self.data["order_to_go"] >= 20,
             "dine_in_50": self.data["order_dine"] >= 50,
             "size_l_20": self.data["order_large"] >= 20,
+            "roast_first": len(self.data["roasts"]) >= 1,
+            "roast_90": any(r[2] >= 90 for r in self.data["roasts"]),
+            "roast_trio": any(len({r[1] for r in self.data["roasts"] if r[0] == o}) >= 3
+                              for o in {r[0] for r in self.data["roasts"]}),
+            "lot_first": any(r[0].startswith("lot.") for r in self.data["roasts"]),
+            "exp_first": any(k.startswith("exp_") for k in self.data["owned"]),
+            "exp_all": expansion_all(self.data["owned"]),
+            "lot_6": len({r[0] for r in self.data["roasts"] if r[0].startswith("lot.")}) >= 6,
+            "lot_all": lot_all(self.data["roasts"]),
         }
         values = self.tier_values()
         for group, tiers in TIER_GROUPS.items():

@@ -436,7 +436,7 @@ def test_drinks_unlock_by_barista_title(desk):
 
 
 def test_equipment_book(desk):
-    """圖鑑的設備區：5 台咖啡機、3 台磨豆機（獨立、營業用、手沖用）、4 種沖煮台；Lv.1 只有 DESK·01 與獨立磨豆機解鎖"""
+    """圖鑑的設備區：5 台咖啡機、3 台磨豆機（獨立、營業用、手沖用）、4 種沖煮台、烘豆機；Lv.1 只有 DESK·01 與獨立磨豆機解鎖"""
     from PySide6.QtWidgets import QLabel
     from cafe_desk.records import RecordsDialog
     from cafe_desk.render import gear_icons
@@ -450,7 +450,14 @@ def test_equipment_book(desk):
     assert desk.method == "espresso", "畫沖煮台縮圖不能改到目前的沖煮方式"
     dlg = RecordsDialog(desk)
     texts = [lab.text() for lab in dlg.findChildren(QLabel)]
-    assert "設備（2/12）" in texts and "店鋪 Lv.7 解鎖" in texts and "店鋪 Lv.9 解鎖" in texts
+    assert "設備（2/13）" in texts and "店鋪 Lv.7 解鎖" in texts and "店鋪 Lv.9 解鎖" in texts
+    assert "小型滾筒烘豆機" in texts and "店鋪 Lv.7 開放購買" in texts
+    dlg.close()
+    desk.stats.data["owned"].append("roaster")                # 買了烘豆機、烘過一批
+    desk.stats.data["roasts"].append(["kenya", "中焙", 87])
+    dlg = RecordsDialog(desk)
+    texts = [lab.text() for lab in dlg.findChildren(QLabel)]
+    assert "設備（3/13）" in texts and "烘過 1 批 · 最高 87 分" in texts
     dlg.close()
 
 

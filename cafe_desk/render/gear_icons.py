@@ -197,7 +197,7 @@ def grinder_icon(app, w=150, h=110, locked=False, dpr=1.0, style="standard"):
 
 
 def station_icon(app, kind, w=150, h=110, locked=False, dpr=1.0):
-    """沖煮台：pourover／colddrip／moka／siphon，或 grinder（手沖用磨豆機）。
+    """沖煮台：pourover／colddrip／moka／siphon，或 grinder（手沖用磨豆機）、roaster（烘豆機）。
     沖煮台的繪圖函式依 app.method 決定細節（研磨刻度等），畫的時候暫時換成那個方式，畫完換回來"""
     return _thumb(_station_render(app, kind), w, h, locked, dpr)
 
@@ -212,6 +212,16 @@ def station_image(app, kind, ratio=1.0):
 
 def _station_render(app, kind, ratio=1.0):
     def draw(p):
+        if kind == "roaster":                       # 烘豆機：機身、銀皮收集筒、冷卻盤（沒在烘的樣子）
+            old_t = app.anim_t
+            app.anim_t = 0.0
+            try:
+                app.paint_cyclone(p, None)
+                app.paint_roaster_body(p, None)
+                app.paint_cooling_tray(p, None)
+            finally:
+                app.anim_t = old_t
+            return
         old = app.method
         app.method = "pourover" if kind == "grinder" else kind
         try:

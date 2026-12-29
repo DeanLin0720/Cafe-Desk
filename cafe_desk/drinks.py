@@ -315,6 +315,16 @@ def shot_params(drink, params):
     return p, sp.get("style"), True
 
 
+def cup_params(drink, params, size="M"):
+    """這一杯實際的沖煮參數：shot_params 再加上大杯（雙份濃縮的粉量，粉液比不變）"""
+    p, style, preset = shot_params(drink, params)
+    if size == "L":
+        ratio = p.yield_g / max(1.0, p.dose)
+        p.basket, p.dose = 22.0, 21.0
+        p.yield_g = round(p.dose * ratio)
+    return p, style, preset
+
+
 @dataclass
 class MilkResult:
     temp: float
@@ -1176,12 +1186,7 @@ class Session:
         self.frother_on = False
         self.boiler_mode = "brew"
         self.result = None
-        self.params, self.style, self.preset = shot_params(drink, app.params)
-        if self.dp.size == "L":                          # 大杯：雙份濃縮的粉量（粉液比不變）
-            p = self.params
-            ratio = p.yield_g / max(1.0, p.dose)
-            p.basket, p.dose = 22.0, 21.0
-            p.yield_g = round(p.dose * ratio)
+        self.params, self.style, self.preset = cup_params(drink, app.params, self.dp.size)
         self.order = None                # 點單模式：這杯是哪張訂單
         t = app.machine.traits
         family = base_of(drink)
@@ -1321,7 +1326,7 @@ class Session:
         from . import brew
         p = app.params
         if drink in ("pour_over", "iced_pour_over"):
-            self.brew_res = brew.simulate_pourover(self.dp, p.roast, p.bean_age, p.origin)
+            self.brew_res = brew.simulate_pourover(self.dp, p.roast, p.bean_age, p.origin, p.bonus)
             if drink == "iced_pour_over":                # 日式冰手沖：熱水少四成沖得濃一點，倒在冰塊上稀釋
                 self.dp.po_ratio *= ICED_POUR_K
             beverage = self.dp.po_dose * (self.dp.po_ratio - brew.RETAIN_K)
@@ -1329,11 +1334,11 @@ class Session:
             ice = [IceStage()] if drink == "iced_pour_over" else []
             return [brew.PourOverStage()] + ice + [PourStage("server", "brew", beverage, 22.0, start=home, home=home)]
         if drink == "moka_pot":
-            self.brew_res = brew.simulate_moka(self.dp, p.roast, p.bean_age, p.origin)
+            self.brew_res = brew.simulate_moka(self.dp, p.roast, p.bean_age, p.origin, p.bonus)
             home = app.station_pos("moka")
             return [brew.MokaStage(), PourStage("moka", "brew", brew.moka_beverage(self.dp), 16.0, start=home, home=home)]
         if drink == "siphon":
-            self.brew_res = brew.simulate_siphon(self.dp, p.roast, p.bean_age, p.origin)
+            self.brew_res = brew.simulate_siphon(self.dp, p.roast, p.bean_age, p.origin, p.bonus)
             home = app.station_pos("globe")
             return [brew.SiphonStage(),
                     PourStage("globe", "brew", brew.siphon_beverage(self.dp), 22.0, start=home, home=home)]

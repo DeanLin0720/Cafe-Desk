@@ -50,6 +50,7 @@ class Machine:
     grinder_style = "standard"     # 獨立磨豆機的外觀：standard＝霧黑的那台、commercial＝營業用（不鏽鋼、大豆倉；render/grinder.py）
     paint_kind = "steel"           # 烤漆換色（decor.make_remap）要換哪些顏色：steel 是中性的銀灰色、copper 是銅色
     paint_extra = ()               # 另外要換的顏色（深色烤漆這種不是銀灰色的底色）
+    g = 0                          # 目前的沖煮頭：單頭機一直是 0，雙頭機 0＝左、1＝右
     scene_w = 430                  # 場景寬度
     drip_area = None               # 滴水盤（x1, x2, 上緣；機身座標）
     mx, my = 120, 18               # 機身原點（場景座標）

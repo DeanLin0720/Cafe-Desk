@@ -76,6 +76,29 @@ _QT_LEVEL = {QtMsgType.QtWarningMsg: "Qt warning", QtMsgType.QtCriticalMsg: "Qt 
              QtMsgType.QtFatalMsg: "Qt fatal"}
 
 
+def _qt_where():
+    """Qt 內部發出的警告在 Python 堆疊裡只看得到 app.exec()：另外記下當時的視窗、選單、焦點與滑鼠底下的元件"""
+    try:
+        from PySide6.QtCore import QThread
+        from PySide6.QtGui import QCursor
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is None or QThread.currentThread() is not app.thread():
+            return ""
+
+        def name(w):
+            if w is None:
+                return "-"
+            text = f"{type(w).__name__}#{w.objectName()}" if w.objectName() else type(w).__name__
+            f = w.font()
+            return f"{text}（字級 {f.pointSizeF():g}pt／{f.pixelSize()}px）"
+        return "  視窗 {} · 選單 {} · 焦點 {} · 滑鼠 {}\n".format(
+            name(QApplication.activeWindow()), name(QApplication.activePopupWidget()), name(QApplication.focusWidget()),
+            name(QApplication.widgetAt(QCursor.pos())))
+    except Exception:                                  # 記錄本身不能再出錯
+        return ""
+
+
 def _qt_handler(mode, context, message):
     level = _QT_LEVEL.get(mode)
     if level is None:
@@ -83,7 +106,7 @@ def _qt_handler(mode, context, message):
     where = f" ({context.file}:{context.line})" if context.file else ""
     # 附上 Python 這一側的呼叫堆疊：Qt 的警告本身看不出是哪一行程式觸發的
     stack = "".join(traceback.format_stack(limit=8)[:-1])
-    write(f"{level}: {message}{where}\n{stack}", console=mode != QtMsgType.QtWarningMsg)   # 警告只記檔，不印到主控台
+    write(f"{level}: {message}{where}\n{_qt_where()}{stack}", console=mode != QtMsgType.QtWarningMsg)   # 警告只記檔，不印到主控台
 
 
 def _showwarning(message, category, filename, lineno, file=None, line=None):

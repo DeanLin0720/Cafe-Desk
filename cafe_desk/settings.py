@@ -321,11 +321,11 @@ class SettingsDialog(QDialog):
         p, dp = self.app.params, self.app.dp
         method = method_of(d)
         if method in brew.SIMULATE:
-            res = brew.SIMULATE[method](dp, p.roast, p.bean_age, p.origin)
+            res = brew.SIMULATE[method](dp, p.roast, p.bean_age, p.origin, p.bonus)
             text = T("預估 {m}:{s:02d} · EY {ey:.1f}% · TDS {tds:.2f}% · {score:.0f} 分", m=int(res.time) // 60,
                      s=int(res.time) % 60, ey=res.ey, tds=res.tds, score=res.score)
         elif method == "colddrip":
-            res = brew.simulate_colddrip(dp, p.roast, p.bean_age, p.origin)
+            res = brew.simulate_colddrip(dp, p.roast, p.bean_age, p.origin, p.bonus)
             text = T("相當於滴 {h:.1f} 小時 · EY {ey:.1f}% · TDS {tds:.2f}% · {score:.0f} 分", h=res.time / 3600,
                      ey=res.ey, tds=res.tds, score=res.score)
         else:

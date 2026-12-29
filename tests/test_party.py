@@ -241,3 +241,50 @@ def test_order_number_counts_cups_today(desk, monkeypatch):
     desk.order = None
     desk.new_order()
     assert desk.order.no == 1 and desk.order_day == "2026-08-02"
+
+
+def test_counter_crowd_line_and_pickup(desk):
+    """櫃檯前的客人：還沒付錢的排隊（第一組在刷卡機前、後面往右排），付了錢的在座位小黑板左邊等取餐；
+    一杯一位、同一位熟客長一樣；畫得出來、走了會淡出"""
+    from cafe_desk.render import people
+    from cafe_desk.render.shop import CROWD_S
+    _biz(desk)
+    W = desk._scene_w
+    a = Order(1, "Amy", "latte", [], price=120, patience=999, paid=False)
+    b1 = Order(2, "Ken", "latte", [], price=120, patience=999, paid=False)
+    b2 = Order(3, "Ken", "espresso", [], price=70, patience=999, paid=False)
+    b1.party = b2.party = [b1, b2]
+    desk.order = a
+    desk.queue[:] = [b1, b2]
+    crowd = desk.counter_crowd(W)
+    xs = {c["o"].no: c["x"] for c in crowd}
+    kx = desk.pos_x(W) + 104
+    assert len(crowd) == 3, "一杯一位"
+    assert kx < xs[1] < xs[2] < xs[3] <= W, "第一位在刷卡機右邊，後面往右排"
+    assert people.seed_of("Ken", 0) != people.seed_of("Ken", 1) and people.seed_of("Ken", 0) == people.seed_of("Ken", 0)
+    a.paid = True                                        # 剛付完、還沒開始做（revealed 預設 True，做好時才設成 False）
+    for state in ("waiting", "making"):
+        a.state = state
+        xs = {c["o"].no: c["x"] for c in desk.counter_crowd(W)}
+        assert 1 in xs and xs[1] < desk.counter_left(W) + 0.5 * CROWD_S, "付了錢：到櫃檯最左邊等取餐（等待中、製作中也在）"
+    a.revealed, a.state = False, "done"
+    crowd = desk.counter_crowd(W)
+    xs = {c["o"].no: c["x"] for c in crowd}
+    assert xs[1] < desk.counter_left(W) + 0.5 * CROWD_S
+    assert xs[2] > kx
+    desk.set_counter_view(True)
+    for _ in range(3):
+        desk.host.grab()
+    assert len(desk._crowd) == 3
+    t0 = desk._crowd_t
+    desk.layout_preview(400)
+    assert desk._crowd_t == t0, "佈置預覽不畫客人、不推進客人的動畫"
+    for g in desk._crowd.values():
+        g["a"] = 0.5                                     # 淡入淡出時整個人畫成一張圖再調透明度
+    desk.host.grab()
+    a.revealed = True                                    # 取走了
+    desk.order = None
+    desk.queue.clear()
+    desk.host.grab()
+    assert all(g["ta"] == 0.0 for g in desk._crowd.values()), "走了的淡出"
+    assert desk.crowd_moving()

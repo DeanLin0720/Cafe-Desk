@@ -163,3 +163,61 @@ def test_second_cup_chart_keeps_painter_state(desk):
     finally:
         p.end()
         desk.machine.g = 0
+
+
+def test_festival_items_under_window_keep_cat_away(desk, monkeypatch):
+    """節日擺飾放在窗下的後檯：店貓不坐在那裡擋住；春節窗下沒東西，照坐"""
+    desk.cfg["decor"] = dict(desk.cfg.get("decor") or {}, plants=[])
+    desk._decor_cache = None
+    monkeypatch.setenv("CAFE_DESK_DATE", "2026-07-01")
+    assert "window" in desk.cat_spots("counter")
+    monkeypatch.setenv("CAFE_DESK_DATE", "2026-12-20")
+    assert "window" not in desk.cat_spots("counter")
+    monkeypatch.setenv("CAFE_DESK_DATE", "2026-02-17")
+    assert "window" in desk.cat_spots("counter")
+
+
+def test_layout_names_wrap_to_fit():
+    """佈置的圖片選項：英文長名稱斷成兩行，短的、沒有空格的不動"""
+    from cafe_desk.records import _two_lines
+    assert _two_lines("Cat", 108) == "Cat"
+    assert _two_lines("All-in-one (built-in grinder)", 60).count("\n") == 1
+    assert "\n" not in _two_lines("營業用雙頭機營業用雙頭機營業用雙頭機", 60)
+
+
+def test_every_machine_has_group_index():
+    """曲線卡片會看 machine.g：單頭機沒切換過模式也要有，不然滑鼠停上去就畫圖出錯"""
+    from cafe_desk.machines import MACHINES
+    for m in MACHINES.values():
+        assert type(m).g == 0 if not isinstance(m, type) else m.g == 0
+
+
+def test_festival_plants_step_aside(desk, monkeypatch):
+    """節日期間窗下的植物讓到節日擺飾兩邊"""
+    monkeypatch.setattr(type(desk), "festival_decor_key", lambda self: "christmas")
+    assert desk.window_plant_x() == (20, 134)
+    monkeypatch.setattr(type(desk), "festival_decor_key", lambda self: None)
+    assert desk.window_plant_x() == (48, 100)
+
+
+def test_qt_warning_names_the_widget(qapp):
+    """Qt 內部的警告記下當時的視窗與元件（QFont::setPointSize 這種只看堆疊找不到來源）"""
+    from cafe_desk import errlog
+    line = errlog._qt_where()
+    assert "視窗" in line and "滑鼠" in line
+
+
+def test_seat_furniture_cache_matches_direct_drawing(desk, unlocked, monkeypatch):
+    """座位區的桌椅快取成小圖，畫出來跟直接畫一樣"""
+    desk.set_order_mode(True)
+    desk.set_view_lock("seating") if hasattr(desk, "set_view_lock") else setattr(desk, "view_lock", "seating")
+    for _ in range(20):
+        desk.step(0.05, 0.05)
+    desk.grab()
+    a = desk.grab().toImage()
+    monkeypatch.setattr(type(desk), "seat_static", lambda self, p, key, rect, draw: draw(p))
+    b = desk.grab().toImage()
+    assert a.size() == b.size()
+    worst = max(abs(a.pixelColor(x, y).lightness() - b.pixelColor(x, y).lightness())
+                for x in range(0, a.width(), 7) for y in range(0, a.height(), 7))
+    assert worst <= 6

@@ -1,4 +1,7 @@
-"""店面裝潢（櫃檯畫面）：前櫃檯、地板、牆面、菜單看板、咖啡機配色、燈光、杯子圖案，再加上掛畫與植物（可以多個）
+"""店面裝潢。整體風格（THEMES，欄位 theme）一次換掉櫃檯與座位區：櫃檯的前櫃檯、後檯櫃子、地板、牆面、風格燈光（PARTS 的款式，
+不單獨賣），座位區的牆、天花板、地板、窗、桌椅、風格吊燈（render/seating.py 的 STYLES）——兩區一定同一個風格（使用者 2026-11-07）。
+其他是小物：櫃檯畫面（COUNTER_SLOTS）的菜單看板、咖啡機配色、燈光、杯子圖案、POS、掛畫與植物（可以多個）；
+座位區（SEAT_SLOTS）的掛畫、植物（可以多個）、地毯、吊燈。燈光與吊燈的預設款「風格燈光／風格吊燈」跟著整體風格。
 
 只改外觀、不影響平衡。款式用營業額買（`price`，跟設備升級一樣花錢包）或用每日／每週挑戰的章數兌換（`stamps`，限定款）；
 買到的是有簽章的紀錄（`decor_<key>`，在 Stats.data["owned"]），選用的存在設定檔 `decor`（沒買的款式讀檔時退回預設）。
@@ -6,45 +9,42 @@
 """
 
 # 單選的欄位：每個欄位第一個是預設款（一直擁有）；掛畫與植物可以同時擺好幾個
-SINGLE = ("counter", "cabinet", "floor", "wall", "board", "machine", "lighting", "cup", "pos")
-MULTI = ("paintings", "plants")
+SINGLE = ("theme", "board", "machine", "lighting", "cup", "pos", "seat_art", "seat_rug", "seat_lamp",
+          "cat_coat", "cat_collar", "cat_size", "cat_bed", "cat_tree",
+          "dog_coat", "dog_collar", "dog_bed", "rabbit_coat", "rabbit_collar", "rabbit_house",
+          "bird_kind", "bird_collar", "bird_swing")
+MULTI = ("paintings", "plants", "seat_plants")
 SLOTS = SINGLE + MULTI
-SLOT_NAME = {"counter": "前櫃檯材質", "cabinet": "後檯櫃子", "floor": "地板", "wall": "牆面", "board": "菜單看板", "machine": "咖啡機配色",
-             "lighting": "燈光", "cup": "杯子圖案", "pos": "POS 機", "paintings": "牆上掛畫", "plants": "植物與花"}
+# 整體風格兩區共用（商店「裝潢」分頁最上面、佈置的兩個分頁都有）；座位區的小物 render/seating.py 畫；其他是櫃檯畫面的小物
+SEAT_SLOTS = ("seat_art", "seat_plants", "seat_rug", "seat_lamp")
+CAT_SLOTS = ("cat_coat", "cat_collar", "cat_size", "cat_bed", "cat_tree")     # 店貓：毛色、項圈、體型、貓窩（甜點櫃上）、貓跳台（座位區）
+PET_SLOTS = ("dog_coat", "dog_collar", "dog_bed", "rabbit_coat", "rabbit_collar", "rabbit_house",
+             "bird_kind", "bird_collar", "bird_swing")
+# 其他動物（使用者 2026-11-13）：狗、兔子在座位區地上，鳥在櫃檯看板中間的鳥鞦韆；預設款＝不養。
+# 項圈跟店貓同四款（同日加的；`<動物>_collar_<款>` 對到 render/cat.py 的 COLLARS["collar_<款>"]）；
+# 設備（同日加的，像店貓的貓窩、貓跳台）：狗窩、兔子窩放在座位區地上固定的位置，睡覺時回窩裡睡；鳥鞦韆換款式
+PET_ANIMAL_SLOTS = ("dog_coat", "rabbit_coat", "bird_kind")   # 養哪一隻（有客流加成）；其他是飾品
+COUNTER_SLOTS = tuple(s for s in SLOTS if s not in SEAT_SLOTS and s not in CAT_SLOTS and s not in PET_SLOTS and s != "theme")
+SLOT_NAME = {"theme": "整體風格", "board": "菜單看板", "machine": "咖啡機配色",
+             "lighting": "燈光", "cup": "杯子圖案", "pos": "POS 機", "seat_art": "座位區掛畫", "seat_rug": "座位區地毯", "seat_lamp": "座位區吊燈",
+             "seat_plants": "座位區植物", "paintings": "牆上掛畫", "plants": "植物與花",
+             "cat_coat": "店貓的毛色", "cat_collar": "店貓的項圈", "cat_size": "店貓的體型", "cat_bed": "貓窩", "cat_tree": "貓跳台",
+             "dog_coat": "店狗", "rabbit_coat": "兔子", "bird_kind": "鸚鵡",
+             "dog_collar": "店狗的項圈", "rabbit_collar": "兔子的項圈", "bird_collar": "鸚鵡的項圈",
+             "dog_bed": "狗窩", "rabbit_house": "兔子窩", "bird_swing": "鳥鞦韆"}
 MAX_PAINTINGS = 4          # 牆上掛畫的位置數
 MAX_PLANTS = 6             # 六個位置：後檯左邊兩處、前櫃檯兩處（STAND_SPOTS）＋天花板左右兩個吊盆（HANG_SPOTS）
+# 座位區植物每一款有自己固定的位置（render/seating.py），全部都能同時擺
 
 # key: (欄位, 名稱, 台幣價格, 挑戰章數, 說明)。價格與章數都是 0＝預設款。名稱、說明是繁中原文，顯示時才 T()
 ITEMS = {
-    "wood": ("counter", "暖木", 0, 0, "原本的暖木前櫃檯"),
-    "marble": ("counter", "大理石", 6000, 0, "淺灰大理石前板與檯面，店名改深色字"),
-    "blackwood": ("counter", "黑木", 8000, 0, "深黑胡桃木，檯面是焦糖色的木板"),
-    "whitepaint": ("counter", "白漆", 5000, 0, "明亮的白漆前板，北歐風"),
-    "teal": ("counter", "青綠漆", 5500, 0, "沉穩的青綠色前板，檯面是淺木色"),
-    "redwood": ("counter", "紅木", 7000, 0, "深紅褐色的紅木前板，復古的老店感"),
-    "concrete_c": ("counter", "清水模", 6500, 0, "灰色清水模前板，檯面是淺橡木"),
-    "cab_wood": ("cabinet", "暖木櫃", 0, 0, "原本的暖木抽屜、黃銅把手"),
-    "cab_black": ("cabinet", "黑木櫃", 4000, 0, "深黑胡桃木抽屜，把手是黃銅色"),
-    "cab_white": ("cabinet", "白漆櫃", 3500, 0, "明亮的白漆抽屜，銀色把手"),
-    "cab_green": ("cabinet", "墨綠櫃", 4000, 0, "沉穩的墨綠色烤漆抽屜"),
-    "cab_navy": ("cabinet", "藏青櫃", 4000, 0, "深海藏青色抽屜，銀色把手"),
-    "cab_red": ("cabinet", "紅木櫃", 4500, 0, "深紅褐色的紅木抽屜，復古老店的感覺"),
-    "cab_oak": ("cabinet", "淺橡木櫃", 3500, 0, "淺色橡木抽屜配黑色把手，清爽的日系感"),
-    "wood_floor": ("floor", "木地板", 0, 0, "原本的深色木地板"),
-    "tile": ("floor", "黑白格磁磚", 5000, 0, "復古的黑白棋盤格地磚"),
-    "concrete": ("floor", "水泥地", 3500, 0, "冷灰色的水泥地，工業風"),
-    "terracotta": ("floor", "赤陶磚", 4000, 0, "暖橘紅色的赤陶地磚，地中海風"),
-    "navy_tile": ("floor", "藍白磁磚", 5500, 0, "深藍與米白的棋盤格磁磚"),
-    "herring": ("floor", "人字拼木地板", 6000, 0, "一片片斜拼成人字的木地板"),
-    "marble_floor": ("floor", "大理石地", 5000, 0, "淺灰大理石地磚，帶著細細的紋路"),
-    "dark": ("wall", "深色牆", 0, 0, "原本的暖灰深色牆"),
-    "brick": ("wall", "紅磚牆", 6000, 0, "一塊一塊的紅磚牆"),
-    "cream": ("wall", "奶油壁紙", 4000, 0, "淺奶油色的牆，整間店變明亮"),
-    "green": ("wall", "墨綠牆", 4500, 0, "沉穩的墨綠色油漆牆"),
-    "navy": ("wall", "藏青牆", 4500, 0, "深海一樣的藏青色油漆牆"),
-    "pink": ("wall", "櫻花粉牆", 4500, 0, "柔和的粉紅色牆，溫柔的店面"),
-    "subway": ("wall", "白色地鐵磚", 5500, 0, "一排排錯開的白色長方形磁磚"),
-    "panel": ("wall", "木牆板", 6000, 0, "直條拼接的深色木牆板"),
+    "theme_wood": ("theme", "暖木咖啡廳", 0, 0, "暖木前櫃檯與抽屜、深色牆、木地板；座位區是灰泥牆配木牆板、木梁、橡木地板、綠色吊燈、曲木椅"),
+    "theme_industrial": ("theme", "工業風", 100000, 0, "清水模前櫃檯、黑木抽屜、紅磚牆、水泥地、黑色工業吊燈；座位區有外露風管、黑鐵格窗、愛迪生燈泡、鐵椅"),
+    "theme_minimal": ("theme", "日系白", 100000, 0, "白漆前櫃檯、淺橡木抽屜、奶油色牆、淺木地板、紙燈籠；座位區是白牆、亞麻窗簾、嵌燈與紙燈、白蠟木椅"),
+    "theme_retro": ("theme", "復古老店", 80000, 0, "紅木前櫃檯與抽屜、墨綠牆、黑白格磁磚、愛迪生燈泡；座位區是墨綠牆配紅木牆板、紅皮沙發"),
+    "theme_harbor": ("theme", "港邊藍白", 80000, 0, "青綠前櫃檯、藏青抽屜、白色地鐵磚牆、藍白格磁磚、暖黃球燈；座位區是地鐵磚牆、藏青色木椅"),
+    "theme_study": ("theme", "書房", 90000, 0, "黑木前櫃檯、墨綠抽屜、直條木牆板、人字拼木地板；座位區是整面木牆、綠皮沙發與綠罩檯燈"),
+    "theme_marble": ("theme", "大理石", 120000, 0, "大理石前櫃檯、白漆抽屜、櫻花粉牆、大理石地、星星燈串；座位區是粉牆配白牆板、金框窗、絲絨椅"),
     "chalk": ("board", "黑板", 0, 0, "原本的黑板看板"),
     "frame": ("board", "木框看板", 3000, 0, "四塊看板都裝上木框"),
     "minimal": ("board", "白底極簡", 3500, 0, "白底深字，乾淨的菜單"),
@@ -60,7 +60,7 @@ ITEMS = {
     "pink_m": ("machine", "粉彩", 5000, 0, "所有咖啡機改成淡淡的粉紅色烤漆"),
     "yellow_m": ("machine", "奶油黃", 4500, 0, "所有咖啡機改成明亮的奶油黃烤漆"),
     "mint_m": ("machine", "薄荷綠", 5000, 0, "所有咖啡機改成清爽的薄荷綠烤漆"),
-    "none": ("lighting", "一般照明", 0, 0, "原本的室內燈光"),
+    "lt_style": ("lighting", "風格燈光", 0, 0, "跟著整體風格的燈（暖木是一般照明、工業風是黑色吊燈、日系白是紙燈籠…）"),
     "pendant": ("lighting", "暖黃球燈", 3000, 0, "三盞垂下來的暖黃球形吊燈"),
     "industrial": ("lighting", "工業吊燈", 4500, 0, "黑色圓罩吊燈，一束束往下打"),
     "fairy": ("lighting", "星星燈串", 3500, 0, "沿著牆面垂下來的暖黃小燈串"),
@@ -80,6 +80,26 @@ ITEMS = {
     "pos_wood": ("pos", "木質", 4000, 0, "木框與木色立架，米色螢幕，跟暖木店面很搭"),
     "pos_pink": ("pos", "粉彩", 3500, 0, "粉紅色機身與立架，淡粉紅螢幕"),
     "pos_gold": ("pos", "黑金", 0, 18, "深色螢幕配金色字與金邊機身（挑戰限定）"),
+    "sart_frames": ("seat_art", "三幅抽象畫", 0, 0, "沙發牆上原本的三幅小畫，顏色跟著座位區風格"),
+    "sart_posters": ("seat_art", "復古咖啡海報", 25000, 0, "三張直式的老海報：紅底咖啡杯、奶油色咖啡豆、藍綠色手沖壺"),
+    "sart_chalk": ("seat_art", "手繪黑板", 28000, 0, "一大面木框黑板，用粉筆畫著冒煙的咖啡杯與今日推薦"),
+    "sart_map": ("seat_art", "咖啡產地地圖", 32000, 0, "裱框的大幅世界地圖，赤道兩側的咖啡帶上標著一個個產地"),
+    "sart_gallery": ("seat_art", "照片牆", 36000, 0, "大大小小的黑框老照片拼成一整面牆"),
+    "sart_clock": ("seat_art", "車站大鐘", 40000, 0, "一座大圓鐘配兩邊的小畫，指針會隨現在的時間走"),
+    "srug_plain": ("seat_rug", "素色地毯", 0, 0, "主座位區原本的素色地毯，顏色跟著座位區風格"),
+    "srug_stripe": ("seat_rug", "條紋地毯", 20000, 0, "米白與暖色相間的寬條紋"),
+    "srug_check": ("seat_rug", "格紋地毯", 26000, 0, "大格子的蘇格蘭格紋"),
+    "srug_persian": ("seat_rug", "波斯地毯", 48000, 0, "深紅底、金色花邊與中央大圓花紋"),
+    "slamp_style": ("seat_lamp", "風格吊燈", 0, 0, "跟著座位區風格的吊燈（綠色燈罩、裸燈泡或紙燈）"),
+    "slamp_globe": ("seat_lamp", "玻璃球燈", 30000, 0, "透明的玻璃球裡亮著一顆暖黃燈泡"),
+    "slamp_rattan": ("seat_lamp", "藤編吊燈", 34000, 0, "大大的藤編燈罩，燈光從縫隙灑下來"),
+    "slamp_brass": ("seat_lamp", "黃銅吊燈", 42000, 0, "拋光的金色黃銅燈罩"),
+    "slamp_fairy": ("seat_lamp", "天花板燈串", 55000, 0, "拿掉吊燈，天花板拉起一條條暖黃的小燈串"),
+    "splant_fig": ("seat_plants", "琴葉榕", 45000, 0, "左前方地上一大盆琴葉榕，寬大的葉子"),
+    "splant_monstera": ("seat_plants", "龜背芋", 35000, 0, "左邊大窗旁的地上一盆裂葉的龜背芋"),
+    "splant_hang": ("seat_plants", "窗前吊籃", 28000, 0, "大窗前垂下兩個麻繩吊籃（擴了轉角窗景座，右窗也有）"),
+    "splant_vine": ("seat_plants", "窗頂垂藤", 30000, 0, "窗戶上方一條層板，黃金葛從上面垂下來"),
+    "splant_vase": ("seat_plants", "桌上小花", 22000, 0, "每張兩人桌中間擺一支插著小花的玻璃瓶"),
     "art_beans": ("paintings", "咖啡豆插畫", 2500, 0, "深底色上散落的咖啡豆"),
     "art_latte": ("paintings", "拉花畫", 2500, 0, "俯視的拿鐵拉花"),
     "art_hills": ("paintings", "山景畫", 3000, 0, "遠山與朝霞"),
@@ -101,8 +121,84 @@ ITEMS = {
     "plant_olive": ("plants", "橄欖樹", 2600, 0, "細細的枝幹和銀綠色的小葉子"),
     "plant_tulip": ("plants", "鬱金香瓶花", 2000, 0, "玻璃瓶裡插著幾支粉紅鬱金香"),
     "plant_ivy": ("plants", "黃金葛", 2400, 0, "從天花板右邊垂下來的黃金葛"),
+    "cat_orange": ("cat_coat", "橘虎斑", 0, 0, "店裡的橘色虎斑貓，胸口一塊白"),
+    "cat_black": ("cat_coat", "黑貓", 20000, 0, "全身烏黑、金黃色眼睛"),
+    "cat_grey": ("cat_coat", "灰虎斑", 20000, 0, "銀灰色的虎斑，藍綠色眼睛"),
+    "cat_calico": ("cat_coat", "三花貓", 25000, 0, "白底上一塊橘、一塊黑"),
+    "cat_tuxedo": ("cat_coat", "賓士貓", 25000, 0, "黑色的背、白色的胸口與四隻白襪子"),
+    "collar_none": ("cat_collar", "不戴項圈", 0, 0, "什麼都不戴"),
+    "collar_bell": ("cat_collar", "鈴鐺項圈", 6000, 0, "紅色項圈掛一顆金色小鈴鐺，走路時晃呀晃"),
+    "collar_blue": ("cat_collar", "藍色皮項圈", 6000, 0, "深藍色皮項圈與銀色名牌"),
+    "collar_bandana": ("cat_collar", "格紋領巾", 9000, 0, "脖子上綁一條紅色的三角領巾"),
+    "collar_bow": ("cat_collar", "蝴蝶結", 12000, 0, "粉紅色的大蝴蝶結"),
+    "size_normal": ("cat_size", "一般體型", 0, 0, "不大不小的成貓"),
+    "size_small": ("cat_size", "小個子", 12000, 0, "比一般小一號，看起來像還沒長大"),
+    "size_big": ("cat_size", "大個子", 18000, 0, "大一號的大貓，坐在玻璃櫃上很有份量"),
+    "bed_none": ("cat_bed", "沒有貓窩", 0, 0, "貓直接睡在甜點櫃的玻璃上"),
+    "bed_box": ("cat_bed", "紙箱", 3000, 0, "一個普通的紙箱——貓最喜歡的那種"),
+    "bed_cushion": ("cat_bed", "圓形軟墊", 15000, 0, "放在甜點櫃上的圓形絨布軟墊"),
+    "bed_basket": ("cat_bed", "藤編貓籃", 22000, 0, "鋪著毯子的藤編籃子"),
+    "tree_none": ("cat_tree", "沒有貓跳台", 0, 0, "座位區沒有貓跳台"),
+    "tree_small": ("cat_tree", "小貓跳台", 45000, 0, "座位區左前方一座麻繩柱子的小跳台，貓會跳上去睡"),
+    "tree_tall": ("cat_tree", "落地貓爬架", 80000, 0, "兩層平台的落地爬架，頂端吊著一顆小球"),
+    "dog_none": ("dog_coat", "不養狗", 0, 0, "店裡沒有狗"),
+    "dog_tan": ("dog_coat", "赤柴", 50000, 0, "立耳、捲尾巴，臉頰和肚子是米白色；在座位區晃，熟客來了搖著尾巴過去"),
+    "dog_blacktan": ("dog_coat", "黑柴", 55000, 0, "黑色的背，眉毛、臉頰和腳是黃褐色"),
+    "dog_cream": ("dog_coat", "奶油色垂耳狗", 55000, 0, "垂下來的耳朵、長長的尾巴，毛色像奶油"),
+    "dog_collar_none": ("dog_collar", "不戴項圈", 0, 0, "什麼都不戴"),
+    "dog_collar_bell": ("dog_collar", "鈴鐺項圈", 6000, 0, "紅色項圈掛一顆金色鈴鐺，跑過來時叮叮響"),
+    "dog_collar_blue": ("dog_collar", "藍色皮項圈", 6000, 0, "深藍色皮項圈與銀色名牌"),
+    "dog_collar_bandana": ("dog_collar", "格紋領巾", 9000, 0, "脖子上綁一條紅色的三角領巾"),
+    "dog_collar_bow": ("dog_collar", "蝴蝶結", 12000, 0, "粉紅色的大蝴蝶結"),
+    "dogbed_none": ("dog_bed", "不放狗窩", 0, 0, "睡在地上"),
+    "dogbed_cushion": ("dog_bed", "方形軟墊", 15000, 0, "厚厚的格紋軟墊，睡覺時會回來趴在上面"),
+    "dogbed_basket": ("dog_bed", "藤編大籃", 18000, 0, "鋪了毯子的藤編大籃子，睡覺時窩進去"),
+    "dogbed_house": ("dog_bed", "木頭狗屋", 25000, 0, "紅屋頂的小木屋，睡覺時鑽進去，從門口看得到牠"),
+    "rabbit_none": ("rabbit_coat", "不養兔子", 0, 0, "店裡沒有兔子"),
+    "rabbit_white": ("rabbit_coat", "白兔", 30000, 0, "全身雪白、粉紅色的耳朵；在座位區的地上一跳一跳"),
+    "rabbit_lop": ("rabbit_coat", "垂耳灰兔", 32000, 0, "灰色的毛、兩隻耳朵垂在臉旁邊"),
+    "rabbit_dutch": ("rabbit_coat", "黑白兔", 32000, 0, "白色的臉和前半身，耳朵、眼睛周圍和後半身是黑色"),
+    "rabbit_collar_none": ("rabbit_collar", "不戴項圈", 0, 0, "什麼都不戴"),
+    "rabbit_collar_bell": ("rabbit_collar", "鈴鐺項圈", 5000, 0, "紅色細項圈掛一顆小鈴鐺，一跳一跳地響"),
+    "rabbit_collar_blue": ("rabbit_collar", "藍色皮項圈", 5000, 0, "深藍色細皮項圈與小小的銀色名牌"),
+    "rabbit_collar_bandana": ("rabbit_collar", "格紋領巾", 7000, 0, "下巴底下綁一條紅色的小三角領巾"),
+    "rabbit_collar_bow": ("rabbit_collar", "蝴蝶結", 9000, 0, "粉紅色的蝴蝶結"),
+    "rhouse_none": ("rabbit_house", "不放兔子窩", 0, 0, "睡在地上"),
+    "rhouse_hay": ("rabbit_house", "乾草墊", 8000, 0, "一塊編起來的乾草墊，睡覺時回來縮在上面"),
+    "rhouse_hut": ("rabbit_house", "草編小屋", 12000, 0, "圓圓的草編小屋，睡覺時鑽進去"),
+    "rhouse_wood": ("rabbit_house", "木頭小屋", 15000, 0, "有屋頂和圓門的木頭小屋，睡覺時躲在裡面"),
+    "bird_none": ("bird_kind", "不養鳥", 0, 0, "店裡沒有鳥"),
+    "bird_budgie": ("bird_kind", "虎皮鸚鵡", 30000, 0, "綠色身體、黃色的臉；站在看板中間的鳥鞦韆上，會跳來跳去、理毛、拍翅膀"),
+    "bird_cockatiel": ("bird_kind", "玄鳳鸚鵡", 36000, 0, "灰色身體、黃色的頭和羽冠，臉頰有一塊橘色"),
+    "bird_java": ("bird_kind", "文鳥", 28000, 0, "灰色身體、黑色的頭、白臉頰和粉紅色的大嘴巴"),
+    "bird_collar_none": ("bird_collar", "不戴項圈", 0, 0, "什麼都不戴"),
+    "bird_collar_bell": ("bird_collar", "鈴鐺項圈", 4000, 0, "細細的紅色項圈掛一顆迷你鈴鐺"),
+    "bird_collar_blue": ("bird_collar", "藍色皮項圈", 4000, 0, "細細的深藍色項圈與迷你銀牌"),
+    "bird_collar_bandana": ("bird_collar", "格紋領巾", 6000, 0, "脖子上一條小小的紅色三角領巾"),
+    "bird_collar_bow": ("bird_collar", "蝴蝶結", 8000, 0, "粉紅色的小蝴蝶結"),
+    "bswing_wood": ("bird_swing", "木頭鞦韆", 0, 0, "三角吊架掛一根木頭橫桿"),
+    "bswing_ring": ("bird_swing", "圓環鞦韆", 8000, 0, "大圓環底下一根橫桿，晃起來像盪鞦韆"),
+    "bswing_rope": ("bird_swing", "彩色麻繩棲木", 10000, 0, "彩色麻繩捲成的橫桿，抓起來比較好站"),
+    "bswing_toy": ("bird_swing", "掛玩具的鞦韆", 12000, 0, "橫桿兩端掛著鈴鐺和木珠串，鞦韆一晃就跟著搖"),
 }
 DEFAULTS = {slot: next(k for k, v in ITEMS.items() if v[0] == slot) for slot in SINGLE}
+# 整體風格的內容：櫃檯畫面的前櫃檯、後檯櫃子、地板、牆面（PARTS／LOOK 的 key）、風格燈光（paint_decor_wall 的燈），座位區的 STYLES key
+THEMES = {
+    "theme_wood": dict(counter="wood", cabinet="cab_wood", floor="wood_floor", wall="dark", light="none", seat="wood"),
+    "theme_industrial": dict(counter="concrete_c", cabinet="cab_black", floor="concrete", wall="brick", light="industrial", seat="industrial"),
+    "theme_minimal": dict(counter="whitepaint", cabinet="cab_oak", floor="light_floor", wall="cream", light="lantern", seat="minimal"),
+    "theme_retro": dict(counter="redwood", cabinet="cab_red", floor="tile", wall="green", light="edison", seat="retro"),
+    "theme_harbor": dict(counter="teal", cabinet="cab_navy", floor="navy_tile", wall="subway", light="pendant", seat="harbor"),
+    "theme_study": dict(counter="blackwood", cabinet="cab_green", floor="herring", wall="panel", light="none", seat="study"),
+    "theme_marble": dict(counter="marble", cabinet="cab_white", floor="marble_floor", wall="pink", light="fairy", seat="marble"),
+}
+PARTS = ("counter", "cabinet", "floor", "wall")
+PART_DEFAULT = {part: THEMES["theme_wood"][part] for part in PARTS}
+# 舊版的座位區風格（seating 欄位）買過就算有那個整體風格；舊版單獨賣的前櫃檯、櫃子、地板、牆面不賣了，花的錢退回錢包（stats._apply_purchase）
+LEGACY_THEME = {"seat_wood": "theme_wood", "seat_industrial": "theme_industrial", "seat_minimal": "theme_minimal"}
+RETIRED = {f"decor_{k}" for k in ("marble", "blackwood", "whitepaint", "teal", "redwood", "concrete_c", "cab_black", "cab_white",
+                                    "cab_green", "cab_navy", "cab_red", "cab_oak", "tile", "concrete", "terracotta", "navy_tile",
+                                    "herring", "marble_floor", "brick", "cream", "green", "navy", "pink", "subway", "panel")}
 # 植物的位置：檯面上四處（後檯左邊兩處、前櫃檯兩處）與天花板左右兩個吊盆。每一款有偏好的位置，被佔了就換到同類的空位
 STAND_SPOTS = 4
 HANG_SPOTS = 2
@@ -128,6 +224,7 @@ LOOK = {
     "concrete": {"floor": ("#6a6c70", "#4a4c50")},
     "herring": {"floor": ("#8a6440", "#5e4228"), "floor_pat": "herring"},
     "marble_floor": {"floor": ("#d4d0c8", "#a8a49c"), "floor_pat": "marble"},
+    "light_floor": {"floor": ("#b8966a", "#8e7048")},
     "concrete_c": {"front": ("#8a8c8e", "#5e6062"), "top": ("#d8c4a0", "#b09a74"), "logo": "#f2eee6", "shelf": "#6e7072"},
     "cab_oak": {"cab": ("#c8a87a", "#a08258"), "cab_line": "#e0c8a0", "handle": "#2a2a2c"},
     "subway": {"wall": ("#e2ded6", "#bab4a8"), "wall_pat": "subway", "blind": "#8a8a8a"},
@@ -213,9 +310,16 @@ def is_default(key):
     return DEFAULTS.get(ITEMS[key][0]) == key
 
 
+def pet_collar(key):
+    """其他動物的項圈款式 key（"dog_collar_bell"）→ 店貓同款的 COLLARS key（"collar_bell"）"""
+    return "collar_" + key.rsplit("_", 1)[1]
+
+
 def owned_keys(owned):
-    """商店紀錄 owned（"decor_<key>"）→ 已擁有的款式（預設款一直擁有）"""
-    return {k for k in ITEMS if is_default(k) or f"decor_{k}" in owned}
+    """商店紀錄 owned（"decor_<key>"）→ 已擁有的款式（預設款一直擁有；舊版的座位區風格算對應的整體風格）"""
+    have = {k for k in ITEMS if is_default(k) or f"decor_{k}" in owned}
+    have |= {t for old, t in LEGACY_THEME.items() if f"decor_{old}" in owned}
+    return have
 
 
 def selection(raw, owned):
@@ -223,16 +327,22 @@ def selection(raw, owned):
     have = owned_keys(owned)
     raw = raw if isinstance(raw, dict) else {}
     sel = {}
+    if "theme" not in raw and raw.get("seating") in LEGACY_THEME:          # 舊設定檔：座位區風格當整體風格
+        raw = dict(raw, theme=LEGACY_THEME[raw["seating"]])
     for slot in SINGLE:
         k = raw.get(slot)
         sel[slot] = k if k in have and ITEMS[k][0] == slot else DEFAULTS[slot]
-    for slot, limit in (("paintings", MAX_PAINTINGS), ("plants", MAX_PLANTS)):
+    for slot, limit in (("paintings", MAX_PAINTINGS), ("plants", MAX_PLANTS), ("seat_plants", len(ITEMS))):
         ks = raw.get(slot)
         ks = [k for k in (ks if isinstance(ks, list) else []) if k in have and ITEMS[k][0] == slot]
         sel[slot] = list(dict.fromkeys(ks))[:limit]
     hang = [k for k in sel["plants"] if k in HANGING][:HANG_SPOTS]       # 檯面與吊盆各自的位置數也不能超過
     stand = [k for k in sel["plants"] if k not in HANGING][:STAND_SPOTS]
     sel["plants"] = [k for k in sel["plants"] if k in hang or k in stand]
+    th = THEMES[sel["theme"]]                                               # 整體風格帶出來的部分（只給畫面讀，存檔時 selection 會重算）
+    for part in PARTS:
+        sel[part] = th[part]
+    sel["light"] = th["light"] if sel["lighting"] == "lt_style" else sel["lighting"]
     return sel
 
 
@@ -261,7 +371,7 @@ def palette(base, sel):
     pal = dict(base)
     pal.update({"cab": ("#6e4c30", "#4e3420"), "cab_line": "#8a6440", "handle": "#c9a35a"})     # 後檯櫃子的預設（暖木）
     pal.update({"floor_pat": None, "wall_pat": None, "frame": None, "neon": None, "board_light": False, "board2": "#f2ece0"})
-    for slot in ("counter", "cabinet", "floor", "wall", "board"):
+    for slot in PARTS + ("board",):
         pal.update(LOOK.get(sel[slot], {}))
     return pal
 
@@ -284,4 +394,5 @@ def machine_tint(sel):
 def collection(owned):
     """(已擁有的非預設款式數, 非預設款式總數)：圖鑑的裝潢收集"""
     extra = [k for k in ITEMS if not is_default(k)]
-    return sum(1 for k in extra if f"decor_{k}" in owned), len(extra)
+    have = owned_keys(owned)
+    return sum(1 for k in extra if k in have), len(extra)

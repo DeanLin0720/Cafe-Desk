@@ -8,6 +8,7 @@ from PySide6.QtGui import QRadialGradient, QImage, QPainter
 
 from ..gfx import C
 from ..util import clamp, lerp
+from .. import vessels
 
 STEAM_SPRITE = 128          # 蒸氣霧團貼圖的邊長（像素）；最大的霧團在 2 倍大小、150% 縮放時半徑約 66 px
 
@@ -110,8 +111,16 @@ class ParticleSystem:
         elif s and s.weight > 15:
             intensity = 0.35
         self.steam_intensity = intensity
+        x, y, half = cup.CX, cup.T - 2, 20
+        jig = self.session.jigger if self.session else None
+        if jig and self.cup_espresso() < 3 and self.contents["water"] < 5:      # 營業模式：濃縮還在量杯裡，熱氣從量杯冒出來，不是空杯
+            x, y, half = (jig["x"] - self.machine.mx + 24 * vessels.JIGGER_K, jig["y"] - self.machine.my,
+                          12 * vessels.JIGGER_K)
+        tag = id(self.head)                                    # 量杯的熱氣記下是哪個沖煮頭的：量杯拿去倒就一起消失
+        if not jig or jig["tilt"] > 0.5:
+            self.steam = [q for q in self.steam if q.get("jig") != tag]
         if intensity > 0.02 and random.random() < 9 * intensity * dt:
-            self.steam.append({"x": cup.CX + random.uniform(-20, 20), "y": cup.T - 2,
+            self.steam.append({"jig": tag if y != cup.T - 2 else None, "x": x + random.uniform(-half, half), "y": y,
                                "vx": random.uniform(-3, 3), "vy": random.uniform(-16, -10),
                                "age": 0.0, "life": random.uniform(3.5, 5.5),
                                "ph": random.random() * 6.28})

@@ -74,7 +74,7 @@ class ClockRenderer:
         p.save()
         p.setRenderHint(p.RenderHint.Antialiasing)
         p.fillPath(rrect(x0 - 6, y0 - 5, x0 + w + 6, y0 + CARD_H + (19 if self.clock_label() else 6), 6),
-                   C("#000000", 70))
+                   C("#14110f", 150))                                  # 夠深：淺色牆（白磚、白天花板）上日期才看得清楚
         f = QFont(self.mono, 15)
         f.setBold(True)
         now = time.perf_counter()

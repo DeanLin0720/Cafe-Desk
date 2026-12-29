@@ -41,6 +41,7 @@ def light_at(hour):
             col = c1 if a0 == 0 else c0 if a1 == 0 else mix(c0, c1, k)
             return {"tint": col, "alpha": lerp(a0, a1, k), "night": lerp(n0, n1, k)}
     return {"tint": "#ffffff", "alpha": 0.0, "night": 0.0}
+INFO_COL = "#cbbda9"          # 狀態列第二行（參數）的字色
 
 
 class OverlayRenderer:
@@ -75,6 +76,8 @@ class OverlayRenderer:
         s = self.shot
         w = self.scale_weight()
         t = s.timer if s else 0.0
+        if self.side_on() and (self.session is None or self.shot_frac >= 0.999):
+            t = 0.0                                    # 營業模式：量杯拿走、濃縮倒完了，秒數跟重量一起歸零
         f = QFont(self.mono, 9)
         f.setBold(True)
         p.setFont(f)
@@ -93,11 +96,14 @@ class OverlayRenderer:
         if ss:
             text = ss.status()
             if text:
-                return [(text, "#efe6da")]
+                other = self.pair_brew_status()
+                return [(text, "#efe6da"), ("    |    ", "#8a7c6c"), (other, "#efe6da")] if other else [(text, "#efe6da")]
         if self.job:
             return [(self.job_status(), "#9fd3e6")]
         if self.notice and time.perf_counter() < self.notice[1]:
             return [(self.notice[0], "#ffd27a")]
+        if self.roaster_view and not ss:               # 烘豆台畫面：烘豆進度（render/roaster.py）
+            return self.roast_status_parts()
         if self.warming and self.method == "espresso":   # 咖啡機鍋爐預熱：手沖／冰滴畫面不顯示
             return [(T("預熱中…  {t:.1f}°C", t=self.boiler.temp), "#efe6da")]
         r = self.result
@@ -118,6 +124,14 @@ class OverlayRenderer:
         return [("★" * n, "#ffc24a"), ("☆" * (5 - n), "#6a5e50"),
                 (T("  {name} {score:.0f} 分 · {comment}", name=retext(r.title) or T(DRINKS[r.drink]["name"]), score=r.score,
                    comment=retext(r.comment)), "#efe6da")]
+
+    def pair_brew_status(self):
+        """雙頭機兩杯正在一起萃取：第二杯的進度（第一杯的寫在它前面）；其他時候是空字串"""
+        pr = self.pair
+        if pr is None or pr.phase != "brew" or self._in_twin or pr.a.waiting or pr.b.waiting:
+            return ""
+        with self.on_twin():
+            return pr.b.status()
 
     def paint_status(self, p):
         """狀態列：內容沒變就直接貼上次畫好的圖（文字排版每幀重畫很花時間）"""
@@ -151,8 +165,10 @@ class OverlayRenderer:
     def status_content(self):
         """狀態列要顯示的內容：(主要文字段落, 參數列, 參數列顏色, 節日圖示)；可以當快取的 key"""
         parts = self.status_parts()
+        if self.roaster_view and not self.session:
+            return tuple(parts), self.roast_status_info(), INFO_COL, self.status_festival()
         s = self.shot
-        p_ = s.p if (s and not self.workflow) else self.params
+        p_ = self.session.params if self.session else s.p if (s and not self.workflow) else self.params   # 製作中：這杯自己的參數（大杯、雙份粉量不同）
         o = self.order
         if self.session:
             drink = self.session.drink
@@ -237,11 +253,14 @@ class OverlayRenderer:
             info = T("自動模式 · 下一杯 {sec}s · ", sec=remain) + info
         elif self.result is None and not self.session and self.method == "espresso":
             info = T("{machine} · 右鍵開啟選單 · 滑鼠停在機身上可看萃取曲線", machine=T(self.machine.name))
+        if self.pair_brew_status():                       # 兩杯一起萃取：各寫品名與粉量、液重
+            info = "    |    ".join(f"{x.tag} {T(DRINKS[x.drink]['name'])} · {x.params.dose:g}g→{x.params.yield_g:g}g"
+                                    for x in (self.pair.a, self.pair.b))
         due = maintenance.due(self.maint) if self.method == "espresso" else []   # 手沖／冰滴不提醒咖啡機清潔
         if due and not self.busy():                  # 清潔保養提醒
             names = T("、").join(T(maintenance.task_name(k, self.machine.traits)) for k in due)
             info = T("⚠ 該{task}了 · ", task=names) + info
-        info_col = "#e0b060" if due and not self.busy() else "#a89a8a"
+        info_col = "#e0b060" if due and not self.busy() else INFO_COL
         return tuple(parts), info, info_col, self.status_festival()
 
     def draw_status(self, p, parts, info, info_col, fest):
@@ -270,10 +289,12 @@ class OverlayRenderer:
             p.drawText(QPointF(x, top + 20), text)
             x += fm.horizontalAdvance(text)
 
-        small = QFont(self.ui, 7)
+        pad = 16 if fest else 0
+        small = QFont(self.ui, 8)
+        if QFontMetricsF(small).horizontalAdvance(info) > WIN_W - 56 - pad:
+            small = QFont(self.ui, 7)                    # 太長才縮小
         p.setFont(small)
         p.setPen(C(info_col))
-        pad = 16 if fest else 0
         sfm = QFontMetricsF(small)
         info = sfm.elidedText(info, Qt.ElideRight, WIN_W - 56 - pad)
         tw = sfm.horizontalAdvance(info)
@@ -519,22 +540,44 @@ class OverlayRenderer:
 
     def cards_left(self):
         """訂單卡出現時，曲線卡片與拉花卡片往右讓位（點單紙右下角排隊人數的圓章與傾斜也要讓開）"""
-        return 4 + self.ORDER_W + 16 if (self.order_mode and self.order_alpha > 0.05) else 4
+        if not (self.order_mode and self.order_alpha > 0.05):
+            return 4
+        lo = 4 + self.ORDER_W + 16
+        if self.card2_alpha > 0.05:                  # 雙頭機兩杯一起做：第二張點單紙也要讓開
+            lo += self.ORDER_W + 8
+            if self.machine.g == 1:                  # 右邊那杯的卡片排在左邊那杯的後面
+                lo += 276 if self.card_alpha > 0.05 else 108
+        return lo
+
+    def second_order(self):
+        """雙頭機跟櫃檯這位一起做的第二張單（還在 queue 裡，已經開始做）；沒有就 None"""
+        return next((q for q in self.queue if q.state != "waiting"), None) if self.business() else None
 
     def paint_order_card(self, p):
         o = self.order
         a = self.order_alpha
         if o is None or a <= 0.01 or not self.order_mode:     # 手動、自動模式不顯示點單紙
             return
+        q = self.second_order()
+        rest = [x for x in self.queue if x is not q] if self.business() else []
+        if self.card2 is not None and self.card2_alpha > 0.01:      # 一起做的第二張排在右邊；排隊的疊在最後一張後面
+            self.paint_order_paper(p, self.card2, self.card2_alpha, 4 + self.ORDER_W + 8, 1.6, rest)
+            rest = []
+        self.paint_order_paper(p, o, a, 4, -2.2, rest)
+        if self.business():
+            self.paint_patience_row(p, a, TOP_PAD + 5)        # 疊起來的排隊紙下緣跟磨豆機豆倉之間
+
+    def paint_order_paper(self, p, o, a, left, tilt, rest):
+        """一張點單紙：left 是左端，tilt 是傾斜角度，rest 是疊在它後面、還在排隊的單"""
         w, h = self.ORDER_W, 120
         slide = (1 - a) * -24                    # 從上方滑進來
         p.save()
         p.setOpacity(a)
-        p.translate(4 + w / 2, TOP_PAD - 132 + h / 2 + slide)
-        p.rotate(-2.2)
+        p.translate(left + w / 2, TOP_PAD - 132 + h / 2 + slide)
+        p.rotate(tilt)
         r = QRectF(-w / 2, -h / 2, w, h)
         p.setPen(Qt.NoPen)
-        queued = min(3, len(self.queue)) if self.business() else 0
+        queued = min(3, len(rest))
         for i in range(queued, 0, -1):           # 營業模式：排隊的訂單疊在後面，下緣露出一點
             p.save()
             p.translate(0, 3.5 * i)
@@ -556,9 +599,9 @@ class OverlayRenderer:
         p.fillPath(rrect(-14, r.top() - 5, 14, r.top() + 5, 2), C("#8a6a48"))
         p.fillRect(QRectF(-12, r.top() - 4, 24, 1.5), C("#ffffff", 70))
         x0, iw = r.left() + 8, w - 16
-        small = QFont(self.ui, 6.5)
+        small = QFont(self.ui, 7)
         p.setFont(small)
-        p.setPen(C("#8a7a66"))
+        p.setPen(C("#6a5846"))
         p.drawText(QRectF(x0, r.top() + 6, iw, 12), Qt.AlignLeft | Qt.AlignVCenter, f"#{o.no}")   # 今天第幾杯
         name_x = x0 + 26
         if o.party:                              # 同一張單點了好幾杯：第幾杯
@@ -566,7 +609,7 @@ class OverlayRenderer:
             p.setPen(C("#b06a2a"))
             p.drawText(QRectF(x0 + 24, r.top() + 6, 24, 12), Qt.AlignLeft | Qt.AlignVCenter,
                        T("{i}/{n} 杯", i=k + 1, n=len(o.party)))
-            p.setPen(C("#8a7a66"))
+            p.setPen(C("#6a5846"))
             name_x = x0 + 50
         who = T("{name} · {lv}", name=T(o.name), lv=T(regulars.level_name(o.regular))) if o.regular else T(o.name)
         self.fit_text(p, QRectF(name_x, r.top() + 6, x0 + iw - name_x, 12), who, small, Qt.AlignRight | Qt.AlignVCenter)
@@ -575,14 +618,14 @@ class OverlayRenderer:
         p.setFont(big)
         p.setPen(C("#2a1d12"))
         y = r.top() + 25 + self.fit_title(p, x0, r.top() + 23, iw, o.title, big)
-        p.setFont(QFont(self.ui, 7))
-        p.setPen(C("#5a4632"))
+        p.setFont(QFont(self.ui, 7.5))
+        p.setPen(C("#4a3826"))
         for line in o.mod_lines[:2]:
-            self.fit_text(p, QRectF(x0, y, iw, 12), f"· {line}", QFont(self.ui, 7))
+            self.fit_text(p, QRectF(x0, y, iw, 12), f"· {line}", QFont(self.ui, 7.5))
             y += 12
         if not o.mod_lines:
-            p.setPen(C("#9a8a76"))
-            p.drawText(QRectF(x0, y, iw, 12), Qt.AlignLeft | Qt.AlignVCenter, T("· 照一般做法"))
+            p.setPen(C("#6a5846"))
+            self.fit_text(p, QRectF(x0, y, iw, 12), T("· 照一般做法"), QFont(self.ui, 7.5))
         foot = QRectF(x0, r.bottom() - 40, iw, 34)
         if self.business():                      # 內用／外帶章：價格上面
             tf = QFont(self.ui, 6)
@@ -624,17 +667,17 @@ class OverlayRenderer:
             bf.setBold(True)
             p.setFont(bf)
             p.setPen(C("#ffffff"))
-            p.drawText(QRectF(c.x() - 7, c.y() - 7, 14, 14), Qt.AlignCenter, f"+{len(self.queue)}")
+            p.drawText(QRectF(c.x() - 7, c.y() - 7, 14, 14), Qt.AlignCenter, f"+{len(rest)}")
             p.setFont(QFont(self.ui, 7))
         if o.state == "waiting":
             dots = "." * (1 + int(self.anim_t * 2) % 3)
-            p.setPen(C("#9a8a76"))
+            p.setPen(C("#6a5846"))
             p.drawText(foot, Qt.AlignLeft | Qt.AlignBottom, T("等待製作{dots}", dots=dots))
         elif o.state == "making":
-            p.setPen(C("#b06a2a"))
+            p.setPen(C("#9a5418"))
             p.drawText(foot, Qt.AlignLeft | Qt.AlignBottom, T("製作中…"))
         elif not o.revealed:                                # 營業模式：做好了，客人到櫃檯取餐後才公布分數
-            p.setPen(C("#b06a2a"))
+            p.setPen(C("#9a5418"))
             p.drawText(foot, Qt.AlignLeft | Qt.AlignBottom, T("等待取餐…"))
         else:
             # 分數印章與顧客的話
@@ -659,8 +702,6 @@ class OverlayRenderer:
             p.drawText(QRectF(-15, 4, 30, 7), Qt.AlignCenter, T("分"))
             p.restore()
         p.restore()
-        if self.business():
-            self.paint_patience_row(p, a, TOP_PAD + 5)        # 疊起來的排隊紙下緣跟磨豆機豆倉之間
 
     @staticmethod
     def patience_color(left):
@@ -769,9 +810,11 @@ class OverlayRenderer:
             p.setBrush(C(col))
             p.drawRoundedRect(QRectF(lx, plot.bottom() + 7, 8, 3), 1.5, 1.5)
             p.setPen(C("#bfb3a5"))
+            if r.width() < 200:                               # 窄版卡片（兩杯各一組）：不寫單位才排得下
+                label = label.rsplit(" ", 1)[0]
             w = QFontMetricsF(small).horizontalAdvance(label)
             p.drawText(QPointF(lx + 11, plot.bottom() + 11), label)
-            lx += w + (22 if r.width() >= 200 else 8)         # 窄版卡片（兩杯各一組）圖例排緊一點
+            lx += w + 22
         last = s.log[-1]
         p.setPen(C("#efe6da"))
         self.fit_text(p, QRectF(r.x() + 6, r.bottom() - 18, r.width() - 12, 14),

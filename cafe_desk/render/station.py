@@ -17,6 +17,7 @@ from ..gfx import C, mix, vgrad, hgrad, rrect
 from ..layout import ROAST_LOOK, BEAN_COLORS, FLOOR, WIN_H, TOP_PAD
 from ..util import clamp, lerp
 from ..workflow import ease
+from .roaster import ROAST_W
 from .shop import MAT_H
 
 GLASS = "#dfe8ec"
@@ -54,6 +55,8 @@ class StationRenderer:
     def scene_extent(self):
         """場景內容的 (寬度, 要置中的 x)：義式是咖啡機（營業模式再加右邊的出杯台 side_extra），以機身 hover_area 的中心置中；
         手沖／冰滴等沖煮台跟目前的咖啡機一樣寬但最寬 STATION_W（雙頭機太寬，器具會擠在左邊），以中間置中"""
+        if getattr(self, "roaster_view", False):     # 烘豆台畫面（render/roaster.py）
+            return ROAST_W, ROAST_W / 2
         if self.method == "espresso":
             h = self.machine.hover_area
             return self.machine.scene_w + self.side_extra(), (h[0] + h[2]) / 2
@@ -71,7 +74,7 @@ class StationRenderer:
         W = self.scene_width()
         dx = W / 2 - c
         low = 0.0
-        if self.side_on():
+        if self.side_on() and not getattr(self, "roaster_view", False):
             duo = self.machine.traits.groups > 1
             dx = min(dx, W - ext - POUR_PAD - (POUR_PAD2 if duo else 0))
             if duo:                                  # 雙頭機加出杯台比視窗還寬：機身左邊的空白可以移出視窗（留 12）

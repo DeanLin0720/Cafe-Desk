@@ -624,70 +624,8 @@ def decor_icon(key, size=64, dpr=1.0):
         g.setColorAt(0, QColor(c0))
         g.setColorAt(1, QColor(c1))
         return g
-    if slot == "counter":
-        front, top = val("front"), val("top")
-        p.fillPath(_rr(6, 26, 58, 56, 3), vgrad(26, 56, *front))
-        p.fillPath(_rr(4, 18, 60, 28, 2), vgrad(18, 28, *top))
-        p.fillRect(QRectF(14, 36, 24, 4), QColor(val("logo")))
-        p.fillRect(QRectF(14, 44, 14, 2.5), QColor(val("logo")).darker(120))
-    elif slot == "cabinet":
-        c0, c1 = look.get("cab", ("#6e4c30", "#4e3420"))
-        for i in range(2):
-            x = 6 + i * 28
-            p.fillPath(_rr(x, 16, x + 26, 56, 2), vgrad(16, 56, c0, c1))
-            p.fillRect(QRectF(x + 3, 21, 20, 1.2), QColor(look.get("cab_line", "#8a6440")))
-            p.fillPath(_rr(x + 7, 32, x + 19, 36, 2), QColor(look.get("handle", "#c9a35a")))
-    elif slot == "floor":
-        c0, c1 = val("floor")
-        if look.get("floor_pat") == "check":
-            for r in range(3):
-                for c in range(5):
-                    p.fillRect(QRectF(4 + c * 12, 22 + r * 12, 12, 12), QColor((c0, c1)[(r + c) % 2]))
-        elif look.get("floor_pat") == "herring":
-            p.fillPath(_rr(4, 22, 60, 58, 3), vgrad(22, 58, c0, c1))
-            p.save()
-            p.setClipRect(QRectF(4, 22, 56, 36))
-            p.setPen(QPen(QColor(0, 0, 0, 90), 1))
-            for r in range(3):
-                for i, x in enumerate(range(4, 64, 8)):
-                    d = 8 if i % 2 else -8
-                    p.drawLine(QPointF(x, 22 + r * 12), QPointF(x + d, 34 + r * 12))
-            p.restore()
-        elif look.get("floor_pat") == "marble":
-            p.fillPath(_rr(4, 22, 60, 58, 3), vgrad(22, 58, c0, c1))
-            p.setPen(QPen(QColor(255, 255, 255, 120), 1))
-            p.drawLine(QPointF(32, 22), QPointF(32, 58))
-            p.drawLine(QPointF(4, 40), QPointF(60, 40))
-            p.setPen(QPen(QColor(90, 86, 80, 90), 0.8))
-            p.drawLine(QPointF(10, 26), QPointF(24, 36))
-            p.drawLine(QPointF(38, 44), QPointF(54, 54))
-        else:
-            p.fillPath(_rr(4, 22, 60, 58, 3), vgrad(22, 58, c0, c1))
-            p.setPen(QPen(QColor(0, 0, 0, 60), 1))
-            for x in range(10, 60, 14):
-                p.drawLine(QPointF(x, 22), QPointF(x - 5, 58))
-    elif slot == "wall":
-        c0, c1 = val("wall")
-        p.fillPath(_rr(4, 8, 60, 58, 3), vgrad(8, 58, c0, c1))
-        if look.get("wall_pat") == "brick":
-            p.setPen(QPen(QColor(0, 0, 0, 90), 1))
-            for i, y in enumerate(range(8, 58, 8)):
-                p.drawLine(QPointF(4, y), QPointF(60, y))
-                for x in range(4 + 10 * (i % 2), 60, 20):
-                    p.drawLine(QPointF(x, y), QPointF(x, y + 8))
-        elif look.get("wall_pat") == "subway":
-            p.save()
-            p.setClipPath(_rr(4, 8, 60, 58, 3))
-            p.setPen(QPen(QColor(120, 114, 104, 140), 1))
-            for i, y in enumerate(range(8, 58, 7)):
-                p.drawLine(QPointF(4, y), QPointF(60, y))
-                for x in range(4 + 8 * (i % 2), 60, 16):
-                    p.drawLine(QPointF(x, y), QPointF(x, y + 7))
-            p.restore()
-        elif look.get("wall_pat") == "panel":
-            p.setPen(QPen(QColor(0, 0, 0, 110), 1))
-            for x in range(13, 60, 9):
-                p.drawLine(QPointF(x, 8), QPointF(x, 58))
+    if slot == "theme":
+        _theme_swatch(p, key, vgrad)
     elif slot == "board":
         frame = look.get("frame")
         if look.get("neon"):
@@ -725,7 +663,7 @@ def decor_icon(key, size=64, dpr=1.0):
             p.scale(0.72, 0.72)
             shop.paint_neon_sign(p, 2, 6)
             p.restore()
-        elif key == "none":
+        elif key in ("none", "lt_style"):
             p.setBrush(QColor("#6a5a4a"))
             p.drawEllipse(QPointF(32, 34), 6, 6)
         elif key == "fairy":
@@ -807,12 +745,252 @@ def decor_icon(key, size=64, dpr=1.0):
             p.fillRect(QRectF(14, 22 + i * 4.5, 26, 1.8), QColor(pl["ink2"]))
             p.fillRect(QRectF(44, 22 + i * 4.5, 6, 1.8), QColor(pl["muted"]))
         p.fillRect(QRectF(14, 35, 36, 1), QColor(pl["line"]))
+    elif slot.startswith("seat_"):
+        _seat_decor_icon(p, slot, key)
+    elif slot.startswith("cat_"):
+        _cat_icon(p, slot, key)
+    elif slot in ("dog_coat", "rabbit_coat", "bird_kind", "dog_collar", "rabbit_collar", "bird_collar",
+                  "dog_bed", "rabbit_house", "bird_swing"):
+        _pet_icon(p, slot, key)
     elif slot == "paintings":
         shop.paint_painting(p, key, 4, 10, 56, 44)
     else:                                                    # plants
         shop.paint_plant(p, key, 32, {"plant_hang": 20, "plant_ivy": 10}.get(key, 56))
     p.end()
     return pm
+
+
+def _theme_swatch(p, key, vgrad):
+    """整體風格的小圖：一角座位區（牆、牆板或磚、地板、吊燈、一張桌子一張椅子，配色取 seating.STYLES），
+    右下角疊一小段同風格的櫃檯（前板、檯面、地板，decor.LOOK）：看得出兩區一起換"""
+    from .. import decor
+    from . import shop
+    from .seating import STYLES
+    th = decor.THEMES[key]
+    pal = STYLES[th["seat"]]
+    p.save()
+    p.setClipPath(_rr(4, 6, 60, 58, 5))
+    p.fillRect(QRectF(4, 6, 56, 36), vgrad(6, 42, *pal["wall"]))
+    st = pal["wall_pat"]
+    if st in ("brick", "subway"):                            # 磚縫
+        p.setPen(QPen(QColor(0, 0, 0, 70) if st == "brick" else QColor(120, 114, 104, 120), 0.8))
+        p.setPen(QPen(QColor(0, 0, 0, 70), 0.8))
+        for r in range(9):
+            y = 42 - r * 4
+            p.drawLine(QPointF(4, y), QPointF(60, y))
+            for c in range(8):
+                x = 4 + c * 8 + (4 if r % 2 else 0)
+                p.drawLine(QPointF(x, y), QPointF(x, y - 4))
+        p.setPen(Qt.NoPen)
+    elif st == "panel":
+        p.setPen(QPen(QColor(0, 0, 0, 100), 0.8))
+        for x in range(8, 60, 5):
+            p.drawLine(QPointF(x, 6), QPointF(x, 42))
+        p.setPen(Qt.NoPen)
+    if pal["wains"]:                                         # 木牆板
+        p.fillRect(QRectF(4, 30, 56, 12), vgrad(30, 42, *pal["wains"]))
+        p.fillRect(QRectF(4, 29, 56, 1.6), QColor(pal["wains"][1]))
+    elif st == "plain":
+        p.fillRect(QRectF(4, 34, 56, 1), QColor(pal["frame"]))
+    p.fillRect(QRectF(4, 6, 56, 4), QColor(pal["ceil"][1]))
+    if pal["ceil_kind"] == "beam":
+        p.fillRect(QRectF(4, 10, 56, 2), QColor(pal["beam"]))
+    p.fillRect(QRectF(4, 42, 56, 16), vgrad(42, 58, *pal["floor"]))
+    fp = pal["floor_pat"]
+    if fp == "check":
+        for r in range(3):
+            for c in range(-2, 12):
+                x0, x1 = 32 + (c * 6 - 32) * (0.5 + r * 0.17), 32 + ((c + 1) * 6 - 32) * (0.5 + r * 0.17)
+                p.fillRect(QRectF(x0, 42 + r * 5.4, x1 - x0, 5.4), QColor(pal["floor"][(r + c) % 2]))
+    else:
+        p.setPen(QPen(QColor(pal["plank"] if fp != "marble" else "#ffffff"), 0.6))
+        for x in range(-20, 90, 8 if fp != "marble" else 16):
+            p.drawLine(QPointF(32 + (x - 32) * 0.5, 42), QPointF(x, 58))
+    p.setPen(QPen(QColor("#1a1714"), 0.8))                    # 吊燈
+    p.drawLine(QPointF(32, 6), QPointF(32, 17))
+    p.setPen(Qt.NoPen)
+    lk = pal["lamp_kind"]
+    if lk == "edison":
+        p.setBrush(QColor("#ffc864"))
+        p.drawEllipse(QPointF(32, 20), 2.4, 3.2)
+    elif lk == "paper":
+        p.setBrush(QColor(pal["lamp_c"]))
+        p.drawEllipse(QPointF(32, 20), 6, 5)
+    else:
+        path = QPainterPath()
+        path.moveTo(29, 17)
+        path.lineTo(35, 17)
+        path.lineTo(39, 22)
+        path.lineTo(25, 22)
+        path.closeSubpath()
+        p.fillPath(path, QColor(pal["lamp_c"]))
+    p.setBrush(QColor(255, 220, 140, 60))
+    p.drawEllipse(QPointF(32, 24), 10, 6)
+    p.setBrush(QColor(pal["base"]))                           # 桌子
+    p.drawRect(QRectF(31, 41, 2, 13))
+    p.drawRect(QRectF(26, 53, 12, 1.5))
+    p.setBrush(QColor(pal["top"]))
+    p.drawEllipse(QPointF(32, 41), 10, 2)
+    p.setPen(QPen(QColor(pal["chair"]), 1.6))                 # 椅子
+    p.drawLine(QPointF(14, 47), QPointF(14, 55))
+    p.drawLine(QPointF(22, 47), QPointF(22, 55))
+    p.drawLine(QPointF(14, 47), QPointF(13, 36))
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(pal["seat"]))
+    p.drawRect(QRectF(12, 46, 12, 2))
+    look = {}                                                 # 右下角：同風格的櫃檯
+    for part in decor.PARTS:
+        look.update(decor.LOOK.get(th[part], {}))
+
+    def val(k):
+        return look.get(k, shop.STORE.get(k))
+    p.fillRect(QRectF(40, 30, 20, 28), vgrad(30, 58, *val("wall")))
+    p.fillRect(QRectF(40, 54, 20, 4), vgrad(54, 58, *val("floor")))
+    p.fillRect(QRectF(42, 40, 18, 14), vgrad(40, 54, *val("front")))
+    p.fillRect(QRectF(41, 37.5, 19, 3), vgrad(37.5, 40.5, *val("top")))
+    p.fillRect(QRectF(45, 45, 8, 1.6), QColor(val("logo")))
+    p.setPen(QPen(QColor(255, 255, 255, 150), 0.8))
+    p.drawLine(QPointF(40, 30), QPointF(40, 58))
+    p.setPen(Qt.NoPen)
+    p.restore()
+
+
+def _cat_icon(p, slot, key):
+    """店貓的毛色、項圈、貓窩、貓跳台：用店貓的畫法"""
+    from . import cat
+    p.setPen(Qt.NoPen)
+    p.fillPath(_rr(2, 2, 62, 62, 6), QColor("#efe4d2"))
+    if slot == "cat_coat":
+        cat.paint_cat(p, 30, 58, 140, 1, "sit", 0.0, key)
+    elif slot == "cat_size":                                    # 旁邊一個咖啡杯比大小
+        p.fillRect(QRectF(4, 56, 58, 3), QColor("#c8b498"))
+        p.setBrush(QColor("#f4f0e8"))
+        p.drawRoundedRect(QRectF(46, 44, 12, 12), 2, 2)
+        p.setBrush(Qt.NoBrush)
+        cat.paint_cat(p, 24, 56, 100 * cat.SIZES[key], 1, "sit", 0.0, "cat_orange")
+    elif slot == "cat_collar":                                  # 放大看脖子
+        p.save()
+        p.setClipPath(_rr(2, 2, 62, 62, 6))
+        cat.paint_cat(p, 22, 104, 260, 1, "sit", 0.0, "cat_orange", key)
+        p.restore()
+    elif slot == "cat_bed":
+        if key == "bed_none":
+            p.fillRect(QRectF(4, 46, 56, 4), QColor(220, 238, 244, 160))   # 甜點櫃的玻璃頂
+            cat.paint_cat(p, 32, 46, 120, 1, "sleep", 0.0, "cat_orange")
+        else:
+            cat.paint_bed(p, key, 32, 54, 100, "back")
+            cat.paint_cat(p, 32, 50, 100, 1, "sleep", 0.0, "cat_orange")
+            cat.paint_bed(p, key, 32, 54, 100, "front")
+    else:
+        p.fillRect(QRectF(2, 56, 60, 6), QColor("#b48a5a"))
+        if key == "tree_none":
+            cat.paint_cat(p, 32, 58, 110, 1, "sit", 0.0, "cat_orange")
+        else:
+            s = 34 if key == "tree_tall" else 62
+            cat.paint_tree(p, key, 32, 58, s)
+            px, h = cat.TREE_PERCH[key][-1]
+            cat.paint_cat(p, 32 + px * s, 58 - h * s - 0.035 * s, s, 1, "sit" if key == "tree_tall" else "sleep", 0.0, "cat_orange")
+
+
+PET_COLLAR_VIEW = {"dog_collar": (14, 98, 150), "rabbit_collar": (16, 70, 300), "bird_collar": (30, 92, 520)}
+
+
+def _pet_icon(p, slot, key):
+    """狗、兔子、鳥：用畫面的畫法；「不養」是空的地板（或空的鳥鞦韆）"""
+    from . import pets
+    from .. import decor
+    p.setPen(Qt.NoPen)
+    p.fillPath(_rr(2, 2, 62, 62, 6), QColor("#efe4d2"))
+    if slot.endswith("_collar"):                                # 項圈：放大看脖子（跟店貓的項圈小圖一樣）
+        col = None if decor.is_default(key) else decor.pet_collar(key)
+        p.save()
+        p.setClipPath(_rr(2, 2, 62, 62, 6))
+        x, y, s = PET_COLLAR_VIEW[slot]
+        if slot == "dog_collar":
+            pets.paint_dog(p, x, y, s, 1, "sit", 0.0, "dog_tan", collar=col)
+        elif slot == "rabbit_collar":
+            pets.paint_rabbit(p, x, y, s, 1, "sit", 0.0, "rabbit_white", collar=col)
+        else:
+            pets.paint_bird(p, x, y, s, 1, "perch", 0.0, "bird_budgie", collar=col)
+        p.restore()
+        return
+    if slot in ("bird_kind", "bird_swing"):
+        p.save()
+        p.setClipPath(_rr(2, 2, 62, 62, 6))
+        style = key if slot == "bird_swing" else "bswing_wood"
+        pets.paint_swing(p, 32, -10, 4, 46, 120, 0.0, "back", style)
+        if key != "bird_none":
+            pets.paint_bird(p, 32 - (8 if slot == "bird_swing" else 0), 44, 250 if slot == "bird_kind" else 200, 1, "perch", 0.0,
+                            key if slot == "bird_kind" else "bird_budgie")
+        pets.paint_swing(p, 32, -10, 4, 46, 120, 0.0, "front", style)
+        p.restore()
+        return
+    if slot in ("dog_bed", "rabbit_house"):                     # 窩＋睡在裡面的動物
+        p.fillRect(QRectF(4, 54, 56, 6), QColor("#c8b498"))
+        dog = slot == "dog_bed"
+        s = 62 if dog else 100
+        lift = pets.BED_LIFT.get(key, 0.0) * s
+        x = 30 if dog else 32
+        pets.paint_pet_bed(p, key, x + (pets.DOG_BED_DX * s if dog else 0), 57, s, "back")
+        if dog:
+            pets.paint_dog(p, x, 57 - lift, s, 1, "sleep", 0.0, "dog_tan")
+        else:
+            pets.paint_rabbit(p, x, 57 - lift, s, 1, "sleep", 0.0, "rabbit_white")
+        pets.paint_pet_bed(p, key, x + (pets.DOG_BED_DX * s if dog else 0), 57, s, "front")
+        return
+    p.fillRect(QRectF(4, 54, 56, 6), QColor("#c8b498"))
+    if key.endswith("_none"):
+        return
+    if slot == "dog_coat":
+        pets.paint_dog(p, 28, 57, 80, 1, "sit", 0.0, key)
+    else:
+        pets.paint_rabbit(p, 30, 57, 150, 1, "sit", 0.0, key)
+
+
+def _seat_decor_icon(p, slot, key):
+    """座位區裝潢小物的小圖（render/seat_decor.py 的繪圖函式，暖木配色）"""
+    from . import seat_decor as sd
+    from .seating import STYLES
+    pal = STYLES["wood"]
+    p.save()
+    p.setPen(Qt.NoPen)
+    clip = _rr(2, 4, 62, 60, 5)
+    p.setClipPath(clip)
+    if slot == "seat_art":
+        p.fillPath(clip, QColor(pal["wall"][0]))
+        sd.paint_art_set(p, key, pal, 32 - sd.ART_W * 0.21, 32 - sd.ART_H * 0.42 / 2, 0.42)
+    elif slot == "seat_rug":
+        p.fillPath(clip, QColor(pal["floor"][1]))
+
+        def pt(u, v):
+            y = 16 + 38 * v
+            half = 20 + 10 * v
+            return QPointF(32 + (u - 0.5) * 2 * half, y)
+        sd.paint_rug(p, key, pal, pt)
+    elif slot == "seat_lamp":
+        p.fillPath(clip, QColor("#2a2420"))
+        if key == "slamp_fairy":
+            for i, y in enumerate((14, 30)):
+                sd.paint_fairy_string(p, [QPointF(-6, y), QPointF(32, y), QPointF(70, y)], 4, seed=i)
+        else:
+            p.setPen(QPen(QColor("#888888"), 1))
+            p.drawLine(QPointF(32, 0), QPointF(32, 20))
+            p.setPen(Qt.NoPen)
+            sd.paint_pendant(p, key, pal, 32, 46, 100)
+    else:                                                    # seat_plants
+        p.fillPath(clip, QColor(pal["wall"][0]))
+        if key == "splant_fig":
+            sd.paint_fig(p, 32, 60, 32, pal)
+        elif key == "splant_monstera":
+            sd.paint_monstera(p, 32, 60, 52, pal)
+        elif key == "splant_hang":
+            sd.paint_basket(p, 32, 0, 18, 100)
+        elif key == "splant_vine":
+            sd.paint_vine_shelf(p, 4, 60, 20, 62, pal)
+        else:
+            p.fillRect(QRectF(4, 52, 56, 8), QColor(pal["top"]))
+            sd.paint_vase(p, 32, 53, 150)
+    p.restore()
 
 
 def _poly(pts):

@@ -397,7 +397,7 @@ def test_auto_buy_menu_and_restart(qapp, cfg_path):
         from cafe_desk.records import RecordsDialog
         from PySide6.QtWidgets import QCheckBox
         dlg = RecordsDialog(w, "shop")
-        dlg.store_sub.setCurrentIndex(2)
+        dlg.store_sub.setCurrentIndex(3)
         boxes = dlg.store_sub.currentWidget().findChildren(QCheckBox)
         assert sum(c.isChecked() for c in boxes) == 1
         next(c for c in boxes if not c.isChecked()).setChecked(True)
@@ -414,12 +414,12 @@ def test_store_has_subtabs_and_keeps_place(desk):
     from cafe_desk.records import RecordsDialog
     _earn(desk.stats, 20000)
     dlg = RecordsDialog(desk, "shop")
-    assert dlg.store_sub.count() == 5
-    dlg.store_sub.setCurrentIndex(2)                       # 咖啡豆
+    assert dlg.store_sub.count() == 8                           # 設備升級、裝潢、動物、咖啡豆、食材、甜點、烘豆、擴店
+    dlg.store_sub.setCurrentIndex(3)                       # 咖啡豆
     dlg.buy(desk.buy_beans, "kenya")
-    assert desk.bean_stock("kenya") == 1 and dlg.store_sub.currentIndex() == 2
-    dlg.store_sub.setCurrentIndex(1)                       # 店面裝潢
-    dlg.buy(desk.buy_decor, "tile")
+    assert desk.bean_stock("kenya") == 1 and dlg.store_sub.currentIndex() == 3
+    dlg.store_sub.setCurrentIndex(1)                       # 裝潢
+    dlg.buy(desk.buy_decor, "pendant")
     assert dlg.store_sub.currentIndex() == 1
     dlg.grab()
     dlg.close()
@@ -428,7 +428,7 @@ def test_store_has_subtabs_and_keeps_place(desk):
 def test_back_gear_follows_unlocks_and_setting(desk):
     """櫃檯畫面 POS 後方只擺解鎖了、沒被右鍵關掉的沖煮設備"""
     from cafe_desk import growth
-    assert desk.back_gear_shown() == [k for k in ("pourover", "colddrip", "moka", "siphon") if desk.method_open(k)]
+    assert desk.back_gear_shown() == [k for k in ("pourover", "colddrip", "moka", "siphon") if desk.method_open(k)], "烘豆機沒買不擺"
     old = dict(growth.METHOD_LEVEL)
     try:
         for k in growth.METHOD_LEVEL:
@@ -443,6 +443,33 @@ def test_back_gear_follows_unlocks_and_setting(desk):
         desk.counter_view = True
         desk.host.grab()                                   # 畫得出來（含手沖磨豆機）
         assert set(desk.back_gear_images(desk.back_gear_shown())) >= {"pourover", "grinder", "colddrip", "moka", "siphon"}
+        from cafe_desk import roast
+        desk.stats.data["owned"].append(roast.ROASTER_KEY)          # 烘豆機買了也擺在 POS 後面，一樣可以關掉
+        assert desk.back_gear_shown()[-1] == "roaster"
+        before = desk.host.grab().toImage()
+        assert "roaster" in desk.back_gear_images(desk.back_gear_shown())
+        # 不會蓋到後檯的咖啡機組：每台都試
+        orig = type(desk).paint_back_gear
+        for mk in ("desk01", "lever", "compact", "allinone", "duo"):
+            desk.set_showcase(mk)
+            img, rect = desk.showcase_place(desk.showcase_machine(), desk.decor_sel(), desk._scene_w, 0)
+            from PySide6.QtGui import QImage, QPainter
+            calls = []
+            class Spy:
+                def __init__(self, p): self.p = p
+                def __getattr__(self, a): return getattr(self.p, a)
+                def drawImage(self, r, im, *a):
+                    calls.append((r, im))
+                    return self.p.drawImage(r, im, *a)
+            im = QImage(1100, 600, QImage.Format_ARGB32)
+            q = QPainter(im)
+            orig(desk, Spy(q), desk._scene_w, 300, rect.right())
+            q.end()
+            roaster = desk.back_gear_images(desk.back_gear_shown())["roaster"]
+            r = next(r for r, i in calls if i is roaster)
+            assert r.left() >= rect.right(), (mk, r, rect)
+        desk.set_back_gear("roaster", False)
+        assert "roaster" not in desk.back_gear_shown() and desk.host.grab().toImage() != before
     finally:
         growth.METHOD_LEVEL.update(old)
 

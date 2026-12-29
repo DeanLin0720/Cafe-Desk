@@ -15,7 +15,7 @@ from .cups import SIZE_K
 from .drinks import DRINKS, ART_NAMES, MILK_KINDS, FESTIVAL_DRINKS, base_of
 from .festivals import adjust_weights
 from .i18n import T
-from . import regulars, beans
+from . import regulars, beans, weather
 from .util import clamp
 
 CUSTOMERS = ("小陳", "阿哲", "Amy", "小美", "Ken", "王先生", "林小姐", "Joe", "小雨", "阿凱", "Mia", "老張",
@@ -180,6 +180,7 @@ def make_order(no, rnd=random, last_name=None, exclude=(), name=None, favorite=N
     bean_p：這位客人指定一種精品豆的機率（營業模式）；bean_pool：客人只會從這些精品豆挑（店裡右下櫥窗擺出來的，None＝全部）；
     avail(drink, mods)：食材庫存夠不夠做（營業模式），不夠的要求（例如換燕麥奶）客人不會提"""
     weights = adjust_weights(ORDER_WEIGHTS, DRINKS)          # 夏天冰飲多、冬天熱飲多、節日點限定飲品
+    weights = weather.adjust(weights, DRINKS)                # 天氣與時段：熱浪冰飲多、寒流熱飲多、早上黑咖啡多、晚上非咖啡飲品多
     for k in exclude:
         weights.pop(k, None)
     if not weights:
@@ -213,9 +214,9 @@ def price_of(drink):
 
 def arrival_gap(rnd=random, level=1):
     """營業模式：下一位客人幾秒後到；偶爾一陣尖峰連著來（營業中也跑完整備粉，所以比一般咖啡店慢一點）。
-    店鋪等級越高客人越多（growth.arrival_k）"""
+    店鋪等級越高客人越多（growth.arrival_k）；早上通勤、晴天客人多，深夜、雨天少（weather.arrival_k）"""
     gap = rnd.uniform(12, 25) if rnd.random() < 0.18 else rnd.uniform(46, 115)
-    return gap * growth.arrival_k(level)
+    return gap * growth.arrival_k(level) * weather.arrival_k()
 
 
 def patience(rnd=random, method="espresso", level=1):
@@ -231,7 +232,7 @@ def wait_penalty(order):
 
 def tip(order):
     rate = 0.2 if order.score >= 92 else (0.1 if order.score >= 84 else 0.0)
-    return int(round(order.price * rate * regulars.tip_k(order.regular)))
+    return int(round(order.price * rate * regulars.tip_k(order.regular) * getattr(order, "tip_k", 1.0)))   # tip_k：擴店的小費加成
 
 
 def order_params(order, dp, rnd=random, skill=1.0):

@@ -27,6 +27,7 @@ MILK = "#f4eee4"
 FOAM = "#fbf7f0"
 WATER = "#cfdde4"
 OAT = "#efe3cc"
+MELT_COL = "#f1e4c6"           # 融化的香草冰淇淋（還沒混到咖啡）
 COCOA = "#5a321a"
 TONIC = "#eef3e6"
 CREAM = "#fbf3df"
@@ -850,6 +851,7 @@ class MilkRenderer:
         cup = self.cup
         yb = cup.liquid_bottom
         look = ROAST_LOOK[s.p.roast] if s else ROAST_LOOK["中焙"]
+        cream = 1 - clamp(e / 6, 0, 1)                        # 濃縮還沒倒進來：杯底只有融化的冰淇淋，是奶油色
         ly = cx = rx = ry = None
         if liquid > 0.3 and s:
             ly, cx, rx, ry = self.surface_geom()
@@ -858,6 +860,7 @@ class MilkRenderer:
             esp_top, esp_bot = self.espresso_color()
             top = mix(esp_top, "#c89a6a", 0.85 * cf)
             bot = mix(esp_bot, "#a87850", 0.6 * cf)
+            top, bot = mix(top, MELT_COL, cream), mix(bot, "#ead9b4", cream)
             p.setPen(Qt.NoPen)
             p.setBrush(vgrad(ly, yb, [(0, C(top, 245)), (1, C(bot, 248))]))
             p.drawPolygon(body)
@@ -872,7 +875,7 @@ class MilkRenderer:
                 p.setClipPath(cup.inner_path(), Qt.IntersectClip)
                 cf = melted / max(1.0, liquid)
                 p.setPen(Qt.NoPen)
-                p.setBrush(C(mix("#6a3a1a", "#c89a6a", cf), 170))
+                p.setBrush(C(mix(mix("#6a3a1a", "#c89a6a", cf), MELT_COL, cream), 170))
                 p.drawEllipse(QPointF(x, y), r + 0.5, r * sy + 0.5)
                 p.restore()
         if ly is not None:                                    # 液面：融化的奶油拉出的白色漩渦
@@ -885,7 +888,7 @@ class MilkRenderer:
                 hole.addEllipse(QPointF(x, y), r, r * sy)
                 surf = surf.subtracted(hole)
             p.setClipPath(surf)
-            p.fillRect(QRectF(cx - rx, ly - ry, rx * 2, ry * 2), C(mix(look["crema"], "#e0c09a", 0.5 * clamp(melted / 30, 0, 1)), 240))
+            p.fillRect(QRectF(cx - rx, ly - ry, rx * 2, ry * 2), C(mix(mix(look["crema"], "#e0c09a", 0.5 * clamp(melted / 30, 0, 1)), MELT_COL, cream), 240))
             m = ic["melt"] if ic else 0.0
             if m > 0.03:
                 p.setBrush(Qt.NoBrush)

@@ -130,11 +130,11 @@ def test_store_tab_and_menu(desk, qapp):
     from cafe_desk.records import RecordsDialog
     _earn(desk.stats, 20000)
     dlg = RecordsDialog(desk, "ingredients")
-    assert dlg.windowTitle() == "商店" and dlg.store_sub.currentIndex() == 3
+    assert dlg.windowTitle() == "商店" and dlg.store_sub.currentIndex() == 4
     w = desk.wallet()
     dlg.buy(desk.buy_ingredient, "oat")
     assert desk.ing_stock("oat") == ingredients.pack("oat") and desk.wallet() == w - ingredients.price_of("oat")
-    assert dlg.store_sub.currentIndex() == 3, "買完留在食材分頁"
+    assert dlg.store_sub.currentIndex() == 4, "買完留在食材分頁"
     dlg.grab()
     dlg.close()
     desk.fill_ing_menu()

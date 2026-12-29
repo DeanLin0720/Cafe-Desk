@@ -72,9 +72,11 @@ def run_until_idle(w, limit=8000):
 
 @pytest.fixture(autouse=True)
 def noon(monkeypatch):
-    """固定在中午：早起、夜貓子成就不會因為跑測試的時間而解鎖"""
+    """固定在中午：早起、夜貓子成就不會因為跑測試的時間而解鎖；
+    時段（weather.hour：客人多寡、點什麼、天色）也固定，傍晚或深夜跑測試結果才不會不一樣"""
     from cafe_desk import stats
     monkeypatch.setattr(stats, "clock_hour", lambda: 12)
+    monkeypatch.setenv("CAFE_DESK_HOUR", "12")
 
 
 def until_making(w, limit=400):

@@ -3,14 +3,14 @@ import datetime
 import html
 
 from PySide6.QtCore import Qt, QPointF, QRectF, QTimer
-from PySide6.QtGui import QPainter, QPixmap, QPen, QFont, QColor, QPainterPath, QIcon
-from PySide6.QtWidgets import (QCheckBox, QDialog, QTabWidget, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QGridLayout,
+from PySide6.QtGui import QPainter, QPixmap, QPen, QFont, QColor, QPainterPath, QIcon, QFontMetrics
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QTabWidget, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QGridLayout,
                                QScrollArea, QPushButton, QFrame, QProgressBar, QToolButton, QSizePolicy)
 
 from .drinks import DRINKS, DRINK_KEYS, FESTIVAL_DRINKS, ART_NAMES, MILK_KINDS
 from .beans import ORIGINS
 from .festivals import today, FESTIVALS
-from . import festivals, growth, theme, store, beans, brew, orders, challenges, regulars, decor, ingredients
+from . import festivals, growth, theme, store, beans, brew, orders, challenges, regulars, decor, ingredients, roast, expansion, pets
 from .i18n import T, money, money_text, retext
 from .machines import MACHINES
 from .render.shop import BACK_GEAR
@@ -29,6 +29,19 @@ def _title(text):
     lab = QLabel(text)
     lab.setStyleSheet("font-weight:bold; font-size:13px; padding-top:6px;")
     return lab
+
+
+def _two_lines(text, width):
+    """圖片選項的名稱（11px 粗體）放不下 width 就依單字斷成兩行，兩行盡量一樣長（英文介面的長名稱用）"""
+    f = QFont(QApplication.font())
+    f.setPixelSize(11)
+    f.setBold(True)
+    fm = QFontMetrics(f)
+    words = text.split(" ")
+    if fm.horizontalAdvance(text) <= width or len(words) < 2:
+        return text
+    cuts = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
+    return "\n".join(min(cuts, key=lambda c: max(map(fm.horizontalAdvance, c))))
 
 
 def _muted(text):
@@ -268,11 +281,15 @@ def multi_note(slot):
     """掛畫、植物欄位標題旁的說明：可以同時擺幾個（植物分檯面與吊盆）"""
     if slot == "paintings":
         return T("可以同時擺 {n} 個", n=decor.MAX_PAINTINGS)
+    if slot == "seat_plants":
+        return T("可以全部同時擺，各有固定的位置")
     return T("檯面可以擺 {a} 盆、天花板吊 {b} 盆", a=decor.STAND_SPOTS, b=decor.HANG_SPOTS)
 
 
 class RecordsDialog(QDialog):
-    KINDS = {"shop": "商店", "ingredients": "商店", "layout": "佈置"}      # tab → 獨立視窗；其他（None）是紀錄與收集冊
+    LAYOUT_TABS = (("counter", "櫃檯"), ("seat", "座位區"), ("pets", "動物"))   # 佈置視窗的分頁（動物另一頁，使用者 2026-11-13）
+    STORE_PAGES = ("upgrades", "decor", "animals", "beans", "ingredients", "desserts", "roast", "expand")   # 商店的分頁順序
+    KINDS = {"shop": "商店", "ingredients": "商店", "roast": "商店", "expand": "商店", "layout": "佈置"}      # tab → 獨立視窗；其他（None）是紀錄與收集冊
 
     def showEvent(self, e):
         self.shown = True
@@ -304,11 +321,15 @@ class RecordsDialog(QDialog):
         n = len(st["achievements"])
         if self.kind == "商店":
             tabs.addTab(self.store_tab(), T("商店"))
-            if tab == "ingredients":
-                self.store_sub.setCurrentIndex(3)
-        elif self.kind == "佈置":
-            self.layout_page = self.layout_tab()
-            tabs.addTab(self.layout_page, T("佈置"))
+            tabs.tabBar().hide()                                           # 只有一頁：不要上方的「商店」標籤（使用者 2026-11-13）
+            tabs.setDocumentMode(True)                                      # 也不要外框
+            if tab in self.STORE_PAGES:
+                self.store_sub.setCurrentIndex(self.STORE_PAGES.index(tab))
+        elif self.kind == "佈置":                                           # 櫃檯、座位區各一個分頁，各有自己的預覽
+            self.layout_pages, self.layout_scrolls = {}, {}
+            for which, name in self.LAYOUT_TABS:
+                self.layout_pages[which] = self.layout_tab(which)
+                tabs.addTab(self.layout_pages[which], T(name))
         else:
             self.ops_sub = self.group([(self.today_tab(), T("今天")), (self.scroll(self.shop_tab()), T("店鋪")),
                                        (self.scroll(self.customers_tab()), T("客人")), (self.history_tab(), T("近期紀錄"))])
@@ -421,13 +442,14 @@ class RecordsDialog(QDialog):
         """圖鑑的店面裝潢收集：每一款（不含預設款）一張小圖，買過的是彩色、沒買的是淡淡的剪影；滑鼠停著看名稱與說明"""
         owned = self.app.stats.data["owned"]
         have, total = decor.collection(owned)
+        mine = decor.owned_keys(owned)
         g.addWidget(_title(T("店面裝潢收集（{n}/{total}）", n=have, total=total)), r, 0, 1, 4)
         box = QGridLayout()
         box.setSpacing(6)
         keys = [k for k in decor.ITEMS if not decor.is_default(k)]
         cols = 8
         for i, k in enumerate(keys):
-            ok = f"decor_{k}" in owned
+            ok = k in mine
             pic = QLabel()
             pm = decor_icon(k, 56, dpr)
             if not ok:
@@ -650,7 +672,8 @@ class RecordsDialog(QDialog):
     # 設備圖鑑：(種類, key, 名稱, 說明)；種類 machine／grinder（義式獨立磨豆機）／station（沖煮台，key 是沖煮方式或 grinder）
     GEAR_TEXT = {"grinder": "DESK·01、復古拉桿、小型單鍋爐共用", "commercial_grinder": "營業用雙頭機的磨豆機：不鏽鋼機身、大豆倉，兩個沖煮頭共用", "station_grinder": "手沖、冰滴、摩卡壺、虹吸壺共用",
                  "pourover": "濾杯加細口壺，悶蒸後分段注水", "colddrip": "冰水一滴一滴滴過咖啡粉，約一小時",
-                 "moka": "爐火加熱下壺，蒸氣壓把咖啡推上來", "siphon": "酒精燈把水推上上壺，熄火後咖啡被吸回"}
+                 "moka": "爐火加熱下壺，蒸氣壓把咖啡推上來", "siphon": "酒精燈把水推上上壺，熄火後咖啡被吸回",
+                 "roaster": "滾筒加熱生豆，看著豆溫曲線抓一爆再下豆；烘好的熟豆要養幾天"}
     STATION_DRINK = {"pourover": "pour_over", "colddrip": "cold_drip", "moka": "moka_pot", "siphon": "siphon"}
 
     def gear_cards(self, g, r):
@@ -693,6 +716,16 @@ class RecordsDialog(QDialog):
                 else:
                     sub = T("還沒用過")
             items.append((gear_icons.station_icon(app, kind, 150, 104, not ok, dpr), name, sub, text, ups, ok))
+        ok = app.roaster_owned()                                      # 烘豆機：在商店買（店鋪 Lv.7 開放）
+        batches = app.stats.data["roasts"]
+        if not ok:
+            sub = T("商店購買 {price}", price=money(roast.ROASTER_PRICE)) if app.roaster_open() else                 T("店鋪 Lv.{n} 開放購買", n=roast.ROASTER_LEVEL)
+        elif batches:
+            sub = T("烘過 {n} 批 · 最高 {s:.0f} 分", n=len(batches), s=max(b[2] for b in batches))
+        else:
+            sub = T("還沒烘過")
+        items.append((gear_icons.station_icon(app, "roaster", 150, 104, not ok, dpr), T("小型滾筒烘豆機"), sub,
+                      T(self.GEAR_TEXT["roaster"]), [], ok))
         g.addWidget(_title(T("設備（{n}/{total}）", n=sum(1 for it in items if it[5]), total=len(items))), r, 0, 1, 4)
         r += 1
         cols = 3
@@ -752,6 +785,7 @@ class RecordsDialog(QDialog):
             lay.addWidget(_dash())
             lab = QLabel(title)
             lab.setStyleSheet(f"font-weight:bold; color:{ACCENT}; font-size:13px; padding-top:2px;")
+            lab.setWordWrap(True)                                   # 英文標題比較長，不換行會撐出橫向捲軸
             lay.addWidget(lab)
 
         def bullet(text):
@@ -828,6 +862,29 @@ class RecordsDialog(QDialog):
         section(T("錢包與商店（「商店」分頁）"))
         bullet(T("錢包＝初始資金 {s} ＋ 累積營業額 － 已花的錢；花錢不會掉級，店鋪等級只看營業額（不含初始資金）。", s=money(stats_mod.START_FUNDS)))
         bullet(T("咖啡機與磨豆機升級讓設備更穩、更好喝；精品豆比較甜，營業中用它做的飲品售價 ×{k:g}。", k=beans.PREMIUM_PRICE_K))
+
+        section(T("烘豆台（店鋪 Lv.{n} 在商店買烘豆機）", n=roast.ROASTER_LEVEL))
+        bullet(T("右鍵「沖煮方式」→「烘豆台」切到烘豆畫面，點一下開始烘；生豆在商店「烘豆」分頁一批一批買，大約是熟豆一半的價錢。"))
+        bullet(T("右鍵「烘豆」選生豆、烘焙度、火力與入豆溫。一爆後的發展時間占總時間的比例（發展 %）要落在這個烘焙度的範圍，總時間大約 9–13 分鐘，曲線越漂亮分數越高。"))
+        bullet(T("烘好的豆子放在「自家烘焙」，分數越高越甜；烘完養豆 {d} 天最好喝，自動開豆子會先用養好的。", d=roast.REST_DAYS))
+        bullet(T("營業中勾選「營業中自動烘豆」，自家烘焙的熟豆快用完時，咖啡師會在空檔自己去烘（只有倒生豆那幾秒要離開櫃檯）。"))
+        bullet(T("商店「烘豆」分頁每週一換 {n} 款限量生豆（每款每週限購），烘好的更甜、營業中售價更高；咖啡師不會自己拿去烘。", n=roast.LOTS_PER_WEEK))
+
+        section(T("擴店與座位區"))
+        bullet(T("商店「擴店」分頁照順序擴建：窗邊吧台座、轉角窗景座、沙發卡座、書牆長桌。每一級多幾個座位，再加一項小加成（客人耐心、小費或加購甜點）。"))
+        bullet(T("營業中點櫃檯上的「座位」小黑板，或右鍵「畫面（營業模式）」→「鎖定座位區」，可以看到內用客人坐在哪、喝的是哪一杯；要離開座位區，從右鍵「畫面（營業模式）」換別的。"))
+        bullet(T("畫面「跟隨咖啡師」與「櫃檯點單＋座位區」：內用客人拿到飲品就切到座位區看他坐下，幾秒後切回來（點一下馬上回去）；「櫃檯點單＋座位區」平常一直看櫃檯的客人排隊、付款、取餐。"))
+        bullet(T("店面預設是暖木風；商店「裝潢」分頁的整體風格（工業風、日系白、復古老店、港邊藍白、書房、大理石）一次換掉櫃檯與座位區，兩邊一定是同一個風格；掛畫、植物、地毯、吊燈等小物另外買，買了在「佈置」換上。"))
+
+        section(T("天氣與營業時段"))
+        bullet(T("每天的天氣依季節隨機：晴天、多雲、雨天、雷陣雨、寒流、熱浪，下午可能變天。窗外看得到，右鍵選單也會寫今天的天氣和現在的時段。"))
+        bullet(T("營業時段跟著電腦的時鐘：早上通勤外帶與黑咖啡多、午後內用與加購甜點多、傍晚和深夜客人少、不含咖啡的飲品多。"))
+        bullet(T("下雨天客人少一點但坐比較久，熱浪冰飲大賣、寒流熱飲大賣；整天平均起來營業額差不多。環境音選「咖啡廳」時，下雨天會自動換成雨聲。"))
+
+        section(T("店貓"))
+        bullet(T("店裡養了一隻貓，會在甜點櫃上、窗下的後檯和座位區之間晃：睡覺、理毛、看客人，也會去找內用的熟客討摸。純陪伴，不影響營業。"))
+        bullet(T("商店「動物」分頁的「店貓」可以買毛色、項圈、貓窩（放在甜點櫃上）和貓跳台（座位區左前方），買了在「佈置」換。"))
+        bullet(T("同一頁還可以養狗、兔子、鳥（可以跟店貓同時養）：每養一種，營業中客人多 {p:.0f}%。", p=pets.TRAFFIC * 100))
 
         section(T("成就"))
         bullet(T("跟杯子有關的成就只算營業模式裡為客人做的杯子；清潔保養、開豆子、等冰滴照常算。"))
@@ -993,11 +1050,14 @@ class RecordsDialog(QDialog):
         def decor_page():
             self.decor_section(lay, grid, card, bal)
 
-        page(upgrades_page, T("設備升級"))
-        page(decor_page, T("店面裝潢"))
+        page(upgrades_page, T("設備升級"))                      # 順序跟 STORE_PAGES 一樣
+        page(decor_page, T("裝潢"))
+        page(lambda: self.animals_section(lay, grid, card, bal), T("動物"))
         page(beans_page, T("咖啡豆"))
         page(lambda: self.ingredients_section(lay, grid, card, bal), T("食材"))
         page(lambda: self.desserts_section(lay, grid, card, bal), T("甜點"))
+        page(lambda: self.roast_section(lay, grid, card, bal), T("烘豆"))
+        page(lambda: self.expansion_section(lay, grid, card, bal), T("擴店"))
         subtabs.setCurrentIndex(sub)
         w.setObjectName("page")
         return w
@@ -1010,13 +1070,13 @@ class RecordsDialog(QDialog):
                                "庫存沒有就沒豆子可用（卡片上勾選「自動購買（庫存隨時留一包）」就會在庫存沒有時自動買）。精品豆甜感比一般豆高，營業中用它做的飲品售價 ×{k:g}，也有客人專門指定精品豆。",
                                g=beans.BAG_G, k=beans.PREMIUM_PRICE_K)))
         bean_cards = []
-        for key, (name, roast, flavor, sweet) in ((k, v) for k, v in beans.ORIGINS.items()):
+        for key, (name, level, flavor, sweet) in ((k, v) for k, v in beans.ORIGINS.items()):
             price = beans.price_of(key)
             short = max(0, price - bal)
             now = app.bag["origin"] == key
             note = T("（正在用這包，剩 {g:.0f} g）", g=app.bag["left"]) if now else ""
-            bean_cards.append(card(bean_icon(key, roast, True, 64, True, dpr), T(name),
-                                   T("{roast} · 甜感 +{s:g} · 庫存 {n}", roast=T(roast), s=sweet, n=app.bean_stock(key))
+            bean_cards.append(card(bean_icon(key, level, True, 64, True, dpr), T(name),
+                                   T("{roast} · 甜感 +{s:g} · 庫存 {n}", roast=T(level), s=sweet, n=app.bean_stock(key))
                                    + (T(" · 自動購買") if key in app.auto_buy else ""),
                                    T(flavor) + note, T("買一包 {m}", m=money(price)), short == 0,
                                    T("還差 {m}", m=money(short)) if short else "",
@@ -1024,6 +1084,103 @@ class RecordsDialog(QDialog):
                                    auto=(key in app.auto_buy, lambda on, k=key: app.set_auto_buy(k, on),
                                          T("庫存沒有時自動買一包（勾多種就隨機買其中一種，錢包買得起的才買）"))))
         grid(bean_cards)
+
+    def roast_section(self, lay, grid, card, bal):
+        """商店的「烘豆」分頁：烘豆機（店鋪 Lv.7 解鎖）、每種生豆一張卡片（買一批 300 g）"""
+        app, dpr = self.app, self.devicePixelRatioF()
+        lay.addWidget(_title(T("烘豆")))
+        lay.addWidget(_muted(T("買了烘豆機，右鍵「沖煮方式」就多一個「烘豆台」：生豆 {g} g 一批，選烘焙度、火力與入豆溫，"
+                               "看著豆溫曲線、等一爆（深焙還有二爆）再下豆。烘得好的熟豆甜感比買來的高，烘完要養豆 {d} 天風味才穩定。"
+                               "生豆大約是熟豆一半的價錢。營業中可以讓咖啡師在空檔自己烘（右鍵「烘豆」）。",
+                               g=int(roast.GREEN_G), d=roast.REST_DAYS)))
+        have = app.roaster_owned()
+        opened = app.roaster_open()
+        short = max(0, roast.ROASTER_PRICE - bal)
+        if not opened:
+            tip = T("店鋪 Lv.{n} 解鎖後才能購買", n=roast.ROASTER_LEVEL)
+        else:
+            tip = T("還差 {m}", m=money(short)) if (not have and short) else ""
+        sub = T("店鋪 Lv.{n} 解鎖", n=roast.ROASTER_LEVEL) if not opened else T("烘了 {n} 批", n=len(app.stats.data["roasts"]))
+        from .render.roaster import roaster_image, green_image
+        grid([card(roaster_image(app, 150, 96, dpr, opened), T("小型滾筒烘豆機"), sub,
+                   T("直火加熱的鑄鐵滾筒、看窗、取樣棒、冷卻盤與收集銀皮的旋風筒；一次 {g} g。", g=int(roast.GREEN_G)),
+                   T("已購買") if have else money(roast.ROASTER_PRICE), not have and short == 0 and opened, tip,
+                   lambda _=False: self.buy(app.buy_roaster, None), have)])
+        lay.addWidget(_dash())
+        day = today()
+        lay.addWidget(_title(T("本週精選批次（{week}，{d} 天後換新）", week=roast.week_key(day), d=roast.days_to_next_week(day))))
+        lay.addWidget(_muted(T("每週一換 {n} 款限量生豆，每款每週限購幾批；四週一輪，每一款都會輪到。烘好的熟豆比精品豆更甜，"
+                               "營業中用它做的飲品售價更高（不過一批的錢通常賺不回來，享受與收集為主）。烘過的批次會記在圖鑑。",
+                               n=roast.LOTS_PER_WEEK)))
+        roasted = {r[0] for r in app.stats.data["roasts"]}
+        lot_cards = []
+        for key in roast.week_lots(day):
+            lot = beans.LOTS[key]
+            price = lot["price"]
+            short = max(0, price - bal)
+            left = app.lot_left(key)
+            n = app.green_stock(key)
+            if not have:
+                tip = T("先買烘豆機")
+            elif left <= 0:
+                tip = T("這週已經買到限購數量了")
+            else:
+                tip = T("還差 {m}", m=money(short)) if short else ""
+            sub = T("建議{roast} · 甜感 +{s:g} · 售價 ×{k:g}", roast=T(lot["level"]), s=lot["sweet"], k=lot["price_k"])
+            sub += "<br>" + T("本週還能買 {left}/{limit} 批 · 庫存 {n} 批", left=left, limit=lot["limit"], n=n)
+            desc = T(lot["flavor"]) + (T("（烘過）") if key in roasted else "")
+            lot_cards.append(card(green_image(app, key, 72, 64, dpr), T(lot["name"]), sub, desc,
+                                  T("買一批 {m}", m=money(price)), have and left > 0 and short == 0, tip,
+                                  lambda _=False, k=key: self.buy(app.buy_green, k), n > 0))
+        grid(lot_cards)
+        lay.addWidget(_dash())
+        lay.addWidget(_title(T("生豆（庫存 {n} 批）", n=app.green_stock())))
+        cards = []
+        for key in roast.GREEN_PRICE:
+            name, _r, flavor, sweet = beans.ORIGINS[key]
+            price = roast.green_price(key)
+            short = max(0, price - bal)
+            n = app.green_stock(key)
+            cards.append(card(green_image(app, key, 72, 64, dpr), T(name),
+                              T("建議{roast} · 甜感 +{s:g} · 庫存 {n} 批", roast=T(roast.suggested_level(key)), s=sweet, n=n),
+                              T(flavor), T("買一批 {m}", m=money(price)), short == 0 and have,
+                              (T("先買烘豆機") if not have else (T("還差 {m}", m=money(short)) if short else "")),
+                              lambda _=False, k=key: self.buy(app.buy_green, k), n > 0))
+        grid(cards)
+
+    def expansion_section(self, lay, grid, card, bal):
+        """商店的「擴店」分頁：四級照順序買，每一級座位區多一區、多幾個座位，再加一項小加成"""
+        app, dpr = self.app, self.devicePixelRatioF()
+        have = app.stats.data["owned"]
+        got = expansion.owned(have)
+        lay.addWidget(_title(T("擴店（已擴建 {n}/{total}）", n=len(got), total=len(expansion.ORDER))))
+        lay.addWidget(_muted(T("營業中右鍵「畫面（營業模式）」→「鎖定座位區」，或點櫃檯上的「座位」小黑板，就能看到座位區：內用的客人坐在哪、喝的是哪一杯。"
+                               "擴店要照順序一級一級蓋，每一級多一區座位，再加一項小加成。現在 {n} 個座位（店鋪等級 {a} ＋ 擴店 {b}）。",
+                               n=app.seats(), a=growth.seats(app.shop_level()), b=expansion.extra_seats(have))))
+        nxt = expansion.next_tier(have)
+        cards = []
+        for key in expansion.ORDER:
+            t = expansion.TIERS[key]
+            own = key in have
+            opened = app.expansion_open(key)
+            short = max(0, t["price"] - bal)
+            fmt, amt = expansion.perk_text(key)
+            sub = T("座位 +{n}", n=t["seats"]) + " · " + T(fmt, p=amt)
+            if not opened:
+                sub += "<br>" + T("店鋪 Lv.{n} 解鎖", n=t["level"])
+            if own:
+                tip = ""
+            elif not opened:
+                tip = T("店鋪 Lv.{n} 解鎖後才能擴建", n=t["level"])
+            elif key != nxt:
+                tip = T("先擴建「{name}」", name=T(expansion.TIERS[nxt]["name"]))
+            else:
+                tip = T("還差 {m}", m=money(short)) if short else ""
+            from .render.seating import expansion_image
+            cards.append(card(expansion_image(app, key, 150, 96, dpr, own or (opened and key == nxt)), T(t["name"]), sub, T(t["desc"]),
+                              T("已擴建") if own else money(t["price"]), key == nxt and opened and short == 0, tip,
+                              lambda _=False, k=key: self.buy(app.buy_expansion, k), own))
+        grid(cards)
 
     def ingredients_section(self, lay, grid, card, bal):
         """商店的「食材」分頁內容：每種食材一張卡片（買一包），庫存不夠的飲品營業中客人不會點"""
@@ -1069,73 +1226,114 @@ class RecordsDialog(QDialog):
         grid(cards)
 
     def decor_section(self, lay, grid, card, bal):
-        """商店的「店面裝潢」分頁內容：每個欄位一排卡片，只能買（買過的標「已購買」）；要換上、拿下來到「佈置」分頁"""
+        """商店的「裝潢」分頁：最上面是整體風格（櫃檯與座位區一起換），下面是櫃檯畫面與座位區的小物；
+        每個欄位一排卡片，只能買（買過的標「已購買」），要換上、拿下來到「佈置」"""
+        free = self.app.stamps_free()
+        self.slot_cards(lay, grid, card, bal, T("裝潢"),
+                         T("只改外觀、不影響平衡。整體風格一次換掉櫃檯與座位區的牆、地板、櫃檯與桌椅，兩邊一定是同一個風格；小物另外買。一般款花錢包，標「章」的限定款用挑戰章數兌換（現有 {s} 個章）。這裡只能購買，要更換或拿下來到「佈置」。", s=free),
+                         ((T("整體風格（櫃檯＋座位區）"), ("theme",)), (T("櫃檯的小物"), decor.COUNTER_SLOTS),
+                          (T("座位區的小物"), decor.SEAT_SLOTS)))
+
+    def animals_section(self, lay, grid, card, bal):
+        """商店的「動物」分頁（跟裝潢分開，使用者 2026-11-13）：店貓的毛色與用品、其他動物"""
+        self.slot_cards(lay, grid, card, bal, T("動物"),
+                         T("店貓一直都在，這裡買毛色、項圈、體型與貓窩、貓跳台。狗、兔子住在座位區的地上，鳥在櫃檯的鳥鞦韆上，可以跟店貓同時養，也能戴跟店貓同款的項圈、放自己的窩（鳥換鞦韆）；"
+                           "每養一種，營業中客人多 {p:.0f}%（三種都養 +{a:.0f}%）。這裡只能購買，要更換或不養到「佈置」。",
+                           p=pets.TRAFFIC * 100, a=pets.TRAFFIC * 300),
+                         ((T("店貓"), decor.CAT_SLOTS), (T("其他動物"), decor.PET_SLOTS)), heads_first=True)
+
+    def slot_cards(self, lay, grid, card, bal, title, note, groups, heads_first=False):
+        """一頁裝潢欄位的卡片：標題寫這一頁的收集進度，groups 是（小標題, 欄位）；heads_first 第一組也加小標題"""
         app, dpr = self.app, self.devicePixelRatioF()
         st = app.stats.data
-        lay.addWidget(_title(T("店面裝潢（{n}/{total}）", n=decor.collection(st["owned"])[0], total=decor.collection(st["owned"])[1])))
         free = app.stamps_free()
-        lay.addWidget(_muted(T("只改外觀、不影響平衡，改的是櫃檯畫面。一般款花錢包，標「章」的限定款用挑戰章數兌換（現有 {s} 個章）。這裡只能購買，要更換或拿下來到「佈置」分頁。", s=free)))
-        for slot in decor.SLOTS:
-            keys = [k for k, v in decor.ITEMS.items() if v[0] == slot]
-            note = multi_note(slot) if slot in decor.MULTI else ""
-            lay.addWidget(QLabel(f"<b>{T(decor.SLOT_NAME[slot])}</b>" + (f" <span style='color:{theme.MUTED}'>{note}</span>" if note else "")))
-            cards = []
-            for k in keys:
-                _s, name, price, stamps, desc = decor.ITEMS[k]
-                have = k in decor.owned_keys(st["owned"])
-                if have:
-                    label, ok, tip = T("已購買"), False, T("到「佈置」分頁更換")
-                    fn = None
-                elif stamps:
-                    label, ok = T("{n} 個章兌換", n=stamps), free >= stamps
-                    tip = "" if ok else T("還差 {n} 個章", n=stamps - free)
-                    fn = (lambda _=False, key=k: self.buy(app.buy_decor, key))
-                else:
-                    short = max(0, price - bal)
-                    label, ok = money(price), short == 0
-                    tip = "" if ok else T("還差 {m}", m=money(short))
-                    fn = (lambda _=False, key=k: self.buy(app.buy_decor, key))
-                cards.append(card(decor_icon(k, 64, dpr), T(name), "", T(desc), label, ok, tip, fn, have))
-            grid(cards)
+        have_all = decor.owned_keys(st["owned"])
+        slots_all = {sl for _h, sls in groups for sl in sls}
+        extra = [k for k, v in decor.ITEMS.items() if v[0] in slots_all and not decor.is_default(k)]
+        lay.addWidget(_title(T("{title}（{n}/{total}）", title=title, n=sum(1 for k in extra if k in have_all), total=len(extra))))
+        lay.addWidget(_muted(note))
+        for gi, (head, slots) in enumerate(groups):
+            if gi or heads_first:
+                lay.addWidget(_dash())                       # 標題、說明與第一組之間也用虛線隔開
+                lay.addWidget(_title(head))
+            for slot in slots:
+                keys = [k for k, v in decor.ITEMS.items() if v[0] == slot]
+                note = multi_note(slot) if slot in decor.MULTI else ""
+                name = head if slot == "theme" else T(decor.SLOT_NAME[slot])
+                lay.addWidget(QLabel(f"<b>{name}</b>" + (f" <span style='color:{theme.MUTED}'>{note}</span>" if note else "")))
+                cards = []
+                for k in keys:
+                    _s, name, price, stamps, desc = decor.ITEMS[k]
+                    have = k in have_all
+                    if have:
+                        label, ok, tip = T("已購買"), False, T("到「佈置」更換")
+                        fn = None
+                    elif stamps:
+                        label, ok = T("{n} 個章兌換", n=stamps), free >= stamps
+                        tip = "" if ok else T("還差 {n} 個章", n=stamps - free)
+                        fn = (lambda _=False, key=k: self.buy(app.buy_decor, key))
+                    else:
+                        short = max(0, price - bal)
+                        label, ok = money(price), short == 0
+                        tip = "" if ok else T("還差 {m}", m=money(short))
+                        fn = (lambda _=False, key=k: self.buy(app.buy_decor, key))
+                    perk = T("客人 +{p:.0f}%", p=pets.TRAFFIC * 100) if _s in decor.PET_ANIMAL_SLOTS and not decor.is_default(k) else ""
+                    cards.append(card(decor_icon(k, 64, dpr), T(name), perk, T(desc), label, ok, tip, fn, have))
+                grid(cards)
 
-    def layout_tab(self):
-        """佈置：上面是櫃檯畫面的預覽，下面調整後檯的咖啡機與沖煮設備、每個裝潢欄位（只能換買過的款式；沒買的到「商店」）"""
+    def layout_tab(self, which="counter"):
+        """佈置的一個分頁：上面是預覽，下面是選項（只能換買過的款式；沒買的到「商店」）。
+        "counter"：櫃檯畫面的預覽、節日裝飾、後檯的咖啡機與沖煮設備、櫃檯的裝潢欄位；"seat"：座位區的預覽與裝潢欄位；
+        "pets"：店貓與其他動物（櫃檯、座位區兩張預覽並排，動物分住兩區）"""
+        seat, pets = which == "seat", which == "pets"
         app = self.app
         st = app.stats.data
         top = QWidget()
         top.setObjectName("page")
         outer = QVBoxLayout(top)
         outer.setSpacing(6)
-        outer.addWidget(_title(T("佈置")))
-        outer.addWidget(_muted(T("調整櫃檯畫面的後檯與裝潢，上面的預覽會跟著變。只能換已經買到的款式，還沒買的到「商店」分頁買。")))
+        outer.addWidget(_title(T("動物") if pets else T("座位區") if seat else T("櫃檯")))
+        if pets:
+            outer.addWidget(_muted(T("調整店貓與其他動物，上面的預覽會跟著變：左邊是櫃檯（店貓的貓窩、鳥鞦韆），右邊是座位區（貓跳台、狗、兔子）。只能換已經買到的款式，還沒買的到商店的「動物」分頁買。")))
+        else:
+            outer.addWidget(_muted(T("調整座位區的裝潢，上面的預覽會跟著變。整體風格跟櫃檯是同一個，換了兩邊一起變。只能換已經買到的款式，還沒買的到商店的「裝潢」分頁買。") if seat
+                                   else T("調整櫃檯畫面的後檯與裝潢，上面的預覽會跟著變。整體風格跟座位區是同一個，換了兩邊一起變。只能換已經買到的款式，還沒買的到商店的「裝潢」分頁買。")))
         dpr = self.devicePixelRatioF()
-        pic = QLabel()                                          # 預覽固定在上面，下面的選項才捲動
-        pic.setPixmap(QPixmap.fromImage(app.layout_preview(560, dpr)))
-        pic.setAlignment(Qt.AlignCenter)
-        outer.addWidget(pic)
+        row = QHBoxLayout()                                     # 預覽固定在上面，下面的選項才捲動
+        row.addStretch(1)
+        for make, width in (((app.layout_preview, 380), (app.seating_preview, 380)) if pets else
+                            ((app.seating_preview if seat else app.layout_preview, 560),)):
+            pic = QLabel()
+            pic.setPixmap(QPixmap.fromImage(make(width, dpr)))
+            row.addWidget(pic)
+        row.addStretch(1)
+        outer.addLayout(row)
         fest = QCheckBox(T("節日裝飾（春節、情人節、母親節、萬聖節、聖誕節…）"))
         fest.setChecked(app.cfg.get("festival_decor", True))
         fest.toggled.connect(lambda on: (app.cfg.__setitem__("festival_decor", bool(on)), app.save_config(), app.update(),
                                          QTimer.singleShot(0, self.refresh_layout)))
+        fest.setVisible(not seat and not pets)
         outer.addWidget(fest)
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setSpacing(6)
-        self.layout_scroll = self.scroll(w)
-        outer.addWidget(self.layout_scroll, 1)
+        self.layout_scrolls[which] = self.scroll(w)
+        outer.addWidget(self.layout_scrolls[which], 1)
 
         def later():
             QTimer.singleShot(0, self.refresh_layout)          # 在訊號處理完才重建（不要刪掉正在送訊號的元件）
 
         COLS = 5
 
-        def tile(pix, text, on, fn, enabled=True, tip=""):
-            """一個圖片選項：圖在上、名稱在下；選中的框起來（點一下選用，掛畫與植物是開關）"""
+        def tile(pix, text, on, fn, enabled=True, tip="", toggle=False, fixed=False):
+            """一個圖片選項：圖在上、名稱在下；選中的框起來（點一下選用；toggle＝掛畫、植物、後檯設備是開關）。
+            單選的點已經選的不做事（不重建分頁，不然視窗會閃一下）；fixed＝這一欄只有這一款，不能點"""
             b = QToolButton()
             b.setIcon(QIcon(pix))
             b.setIconSize(pix.size() / pix.devicePixelRatio())
-            b.setText(text)
+            b.setText(_two_lines(text, 108))
             b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Minimum)   # 同一列有兩行字的：一起變高
             b.setCheckable(True)
             b.setChecked(on)
             b.setEnabled(enabled)
@@ -1144,7 +1342,17 @@ class RecordsDialog(QDialog):
             b.setStyleSheet(f"QToolButton {{ border:1px solid {theme.FAINT}; border-radius:6px; padding:4px; font-size:11px; }}"
                             f"QToolButton:checked {{ border:2px solid {ACCENT}; background:#f3ead8; font-weight:bold; }}"
                             f"QToolButton:hover:!checked {{ background:#f8f1e2; }}")
-            b.clicked.connect(lambda _=False: (fn(), later()))
+            if fixed:
+                b.setAttribute(Qt.WA_TransparentForMouseEvents)         # 只有一款：沒得換，不給點（也沒有滑過的效果）
+                b.setFocusPolicy(Qt.NoFocus)
+
+            def click(_=False):
+                if on and not toggle:
+                    b.setChecked(True)                                  # 單選：已經選的再點一次維持選中
+                    return
+                fn()
+                later()
+            b.clicked.connect(click)
             return b
 
         def grid(tiles):
@@ -1155,6 +1363,45 @@ class RecordsDialog(QDialog):
             g.setColumnStretch(COLS, 1)                          # 圖片選項靠左排
             lay.addLayout(g)
 
+        if not seat and not pets:
+            self.layout_back(lay, tile, grid, dpr)
+        sel = app.decor_sel()
+        have = decor.owned_keys(st["owned"])
+        if pets:
+            groups = ((T("店貓"), decor.CAT_SLOTS), (T("其他動物"), decor.PET_SLOTS))
+        else:                                                   # 整體風格兩個分頁都有（換了兩區一起變）
+            groups = ((T("裝潢（已有 {n}／{total} 款）"), ("theme",) + (decor.SEAT_SLOTS if seat else decor.COUNTER_SLOTS)),)
+        for head, slots in groups:
+            items = [k for k, v in decor.ITEMS.items() if v[0] in slots]
+            lay.addWidget(_dash())
+            lay.addWidget(_title(T("{title}（已有 {n}／{total} 款）", title=head, n=sum(1 for k in items if k in have), total=len(items))
+                                 if pets else head.format(n=sum(1 for k in items if k in have), total=len(items))))
+            self.layout_slots(lay, tile, grid, dpr, slots, items, sel, have)
+        lay.addStretch(1)
+        return top
+
+    def layout_slots(self, lay, tile, grid, dpr, slots, items, sel, have):
+        """佈置的一段裝潢欄位：每欄一排圖片選項（只列已經有的款式）"""
+        app = self.app
+        for slot in slots:
+            mine = [k for k in items if decor.ITEMS[k][0] == slot and k in have]
+            note = ""
+            if slot in decor.MULTI:
+                note = multi_note(slot)
+            elif slot == "theme":
+                note = T("櫃檯與座位區一起換")
+            lay.addWidget(QLabel(f"<b>{T(decor.SLOT_NAME[slot])}</b>" + (f" <span style='color:{theme.MUTED}'>{note}</span>" if note else "")))
+            if not mine:
+                lay.addWidget(_muted(T("還沒有，到「商店」買")))
+                continue
+            multi = slot in decor.MULTI
+            grid([tile(decor_icon(k, 64, dpr), T(decor.ITEMS[k][1]),
+                       (k in sel[slot]) if multi else sel[slot] == k,
+                       lambda key=k: app.use_decor(key), toggle=multi, fixed=not multi and len(mine) == 1) for k in mine])
+
+    def layout_back(self, lay, tile, grid, dpr):
+        """佈置的櫃檯分頁：後檯的咖啡機（做義式的營業用咖啡機）與擺出來的沖煮設備"""
+        app = self.app
         lay.addWidget(_dash())
         lay.addWidget(_title(T("後檯")))
         lay.addWidget(QLabel(f"<b>{T('後檯的咖啡機（做義式的營業用咖啡機）')}</b>"))
@@ -1176,55 +1423,40 @@ class RecordsDialog(QDialog):
                               lambda key=k: app.set_showcase(key), ok,
                               "" if ok else T("店鋪 Lv.{n} 解鎖", n=growth.MACHINE_LEVEL[k])))
         grid(tiles)
-        lay.addWidget(QLabel(f"<b>{T('後檯擺出來的沖煮設備（店鋪等級解鎖了才有）')}</b>"))
+        lay.addWidget(QLabel(f"<b>{T('後檯擺出來的設備（解鎖或買了才有）')}</b>"))
         tiles = []
         for key in BACK_GEAR:
-            ok = app.method_open(key)
-            tiles.append(tile(gear_icons.station_icon(app, key, 96, 72, not ok, dpr), T(brew.METHODS[key]),
+            ok = app.back_gear_open(key)
+            roaster = key == "roaster"
+            tip = "" if ok else (T("先買烘豆機") if roaster else T("店鋪 Lv.{n} 解鎖", n=growth.METHOD_LEVEL[key]))
+            tiles.append(tile(gear_icons.station_icon(app, key, 96, 72, not ok, dpr), T("小型滾筒烘豆機") if roaster else T(brew.METHODS[key]),
                               ok and key not in app.cfg.get("back_gear_off", []),
-                              lambda k=key: app.set_back_gear(k, k in app.cfg.get("back_gear_off", [])), ok,
-                              "" if ok else T("店鋪 Lv.{n} 解鎖", n=growth.METHOD_LEVEL[key])))
+                              lambda k=key: app.set_back_gear(k, k in app.cfg.get("back_gear_off", [])), ok, tip, toggle=True))
         grid(tiles)
 
-        sel = app.decor_sel()
-        have = decor.owned_keys(st["owned"])
-        lay.addWidget(_dash())
-        lay.addWidget(_title(T("裝潢（已有 {n}／{total} 款）", n=sum(1 for k in decor.ITEMS if k in have), total=len(decor.ITEMS))))
-        for slot in decor.SLOTS:
-            mine = [k for k, v in decor.ITEMS.items() if v[0] == slot and k in have]
-            note = ""
-            if slot in decor.MULTI:
-                note = multi_note(slot)
-            lay.addWidget(QLabel(f"<b>{T(decor.SLOT_NAME[slot])}</b>" + (f" <span style='color:{theme.MUTED}'>{note}</span>" if note else "")))
-            if not mine:
-                lay.addWidget(_muted(T("還沒有，到「商店」買")))
-                continue
-            grid([tile(decor_icon(k, 64, dpr), T(decor.ITEMS[k][1]),
-                       (k in sel[slot]) if slot in decor.MULTI else sel[slot] == k,
-                       lambda key=k: app.use_decor(key)) for k in mine])
-        lay.addStretch(1)
-        return top
-
     def refresh_layout(self):
-        """重畫「佈置」分頁（預覽與選項會變），捲動位置留在原處"""
-        i = self.tabs.indexOf(self.layout_page)
-        if i < 0:
+        """重畫「佈置」的櫃檯與座位區分頁（預覽與選項會變），停在原本的分頁、捲動位置留在原處"""
+        if not getattr(self, "layout_pages", None):
             return
-        here = self.tabs.currentIndex() == i
-        pos = self.layout_scroll.verticalScrollBar().value()
+        cur = self.tabs.currentIndex()
+        pos = {k: sc.verticalScrollBar().value() for k, sc in self.layout_scrolls.items()}
         self.tabs.blockSignals(True)                         # 換分頁會觸發 currentChanged，不要又重畫一次
         try:
-            self.tabs.removeTab(i)
-            self.layout_page.deleteLater()
-            self.layout_page = self.layout_tab()
-            self.tabs.insertTab(i, self.layout_page, T("佈置"))
-            if here:
-                self.tabs.setCurrentIndex(i)
+            for which, name in self.LAYOUT_TABS:
+                i = self.tabs.indexOf(self.layout_pages[which])
+                if i < 0:
+                    continue
+                self.tabs.removeTab(i)
+                self.layout_pages[which].deleteLater()
+                self.layout_pages[which] = self.layout_tab(which)
+                self.tabs.insertTab(i, self.layout_pages[which], T(name))
+            self.tabs.setCurrentIndex(cur)
         finally:
             self.tabs.blockSignals(False)
-        bar = self.layout_scroll.verticalScrollBar()
-        bar.setValue(pos)
-        QTimer.singleShot(0, lambda: bar.setValue(pos))
+        for which, v in pos.items():
+            bar = self.layout_scrolls[which].verticalScrollBar()
+            bar.setValue(v)
+            QTimer.singleShot(0, lambda bar=bar, v=v: bar.setValue(v))
 
     def refresh_store(self):
         """重畫商店分頁（餘額、按鈕狀態會變），捲動位置留在原處（不然每買一樣就跳回最上面）"""
@@ -1525,6 +1757,22 @@ class RecordsDialog(QDialog):
                         r + i // 4, i % 4)
         return r + (len(ORIGINS) + 3) // 4
 
+    def lot_cards(self, g, r, dpr):
+        """圖鑑的限量生豆：烘過的才看得到名稱與風味（每週精選批次，roast.week_lots）"""
+        done = {}
+        for o, lv, sc in self.app.stats.data["roasts"]:
+            if o in beans.LOTS:
+                done[o] = max(done.get(o, 0), sc)
+        g.addWidget(_title(T("{title}（{n}/{total}）", title=T("限量生豆"), n=len(done), total=len(beans.LOTS))), r, 0, 1, 4)
+        r += 1
+        for i, (k, lot) in enumerate(beans.LOTS.items()):
+            ok = k in done
+            sub = T("{roast} · 最高 {q} 分", roast=T(lot["level"]), q=done[k]) if ok else T("還沒烘過")
+            tip = T("風味：{flavor}", flavor=T(lot["flavor"])) if ok else ""
+            g.addWidget(self.pic_card(bean_icon(lot["base"], lot["level"], True, 72, ok, dpr), T(lot["name"]) if ok else "？？？",
+                                      sub, ok, tip), r + i // 4, i % 4)
+        return r + (len(beans.LOTS) + 3) // 4
+
     def ingredient_cards(self, g, r, dpr):
         """圖鑑的食材：每種一張（營業中用掉過才解鎖，灰色剪影＝還沒用過），只寫用掉幾份；滑鼠停著看用在哪些飲品"""
         used = self.app.stats.data["ing_used_by"]
@@ -1545,7 +1793,7 @@ class RecordsDialog(QDialog):
     def dessert_cards(self, g, r, dpr):
         """圖鑑的甜點：每種一張（營業中賣出過才解鎖，灰色剪影＝還沒賣過），只寫賣出幾個"""
         st = self.app.stats.data
-        sold, bought = st["dessert_sold"], st["dessert_bought"]
+        sold = st["dessert_sold"]
         items = list(ingredients.DESSERTS)
         g.addWidget(_title(T("{title}（{n}/{total}）", title=T("甜點"), n=sum(1 for k in items if sold.get(k)),
                              total=len(items))), r, 0, 1, 4)
@@ -1575,7 +1823,7 @@ class RecordsDialog(QDialog):
         return self.group([(page(self.drink_book), T("飲品")),
                            (page(lambda g: self.gear_cards(g, 0)), T("設備")),
                            (page(lambda g: self.milk_cards(g, 0, col["milks"], dpr)), T("牛奶")),
-                           (page(lambda g: self.origin_cards(g, 0, col["origins"], dpr)), T("豆子")),
+                           (page(lambda g: self.lot_cards(g, self.origin_cards(g, 0, col["origins"], dpr), dpr)), T("豆子")),
                            (page(lambda g: self.ingredient_cards(g, 0, dpr)), T("食材")),
                            (page(lambda g: self.dessert_cards(g, 0, dpr)), T("甜點")),
                            (page(lambda g: self.decor_cards(g, 0, dpr)), T("店面裝潢"))])

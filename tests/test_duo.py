@@ -599,3 +599,94 @@ def test_pitcher_stays_in_window_when_pouring_second_cup(desk, unlocked):
         n += 1
         assert n < 8000
     assert low < 1e9 and low >= 0, f"拉花杯超出視窗右緣 {-low:.1f}"
+
+
+def test_pair_status_and_steam_follow_the_real_cup(desk, unlocked):
+    """成對萃取：第一杯先好了，狀態列改看還在萃取的第二杯；大杯顯示 21g；濃縮還在量杯時熱氣不從空杯冒"""
+    desk.set_machine("duo")
+    o1, o2 = _business_pair(desk, "espresso", "lungo")
+    o2.size = "L"
+    random.seed(4)
+    desk.start_order(o1)
+    assert desk.pair is not None
+    second = steam = n = 0
+    while desk.pair is not None:
+        desk.step(0.05, 0.5)
+        pr = desk.pair
+        if pr is None:
+            break
+        with desk.on_focus():
+            text = desk.status_parts()[0][0]
+            info = desk.status_content()[1]
+        if pr.phase == "b_pre":
+            assert "21g" in info, info
+        if pr.phase == "brew":
+            assert "客人" not in text, text
+            second += "②" in text
+            jig = pr.a.jigger
+            if jig and desk.steam:
+                steam += 1
+                xs = [j["x"] - desk.machine.mx for j in (jig, pr.b.jigger) if j]
+                assert all(any(x - 40 < s["x"] < x + 80 for x in xs) for s in desk.steam), "熱氣在量杯上方，不在出杯台的空杯"
+        n += 1
+        assert n < 8000, "卡住了"
+    assert second and steam
+
+
+def test_caramel_card_waits_for_milk(desk, unlocked):
+    """焦糖瑪奇朵（營業）：先萃取到量杯，杯子還沒倒牛奶時不出現焦糖卡片"""
+    desk.set_machine("duo")
+    o1, _o2 = _business_pair(desk, "caramel_macchiato", "espresso")
+    desk.start_order(o1)
+    n = 0
+    while desk.contents["milk"] <= 0:
+        desk.step(0.05, 0.5)
+        if desk.contents["milk"] <= 0:
+            assert desk.art_alpha < 0.05
+        n += 1
+        assert n < 8000, "卡住了"
+
+
+def test_second_ticket_status_and_zeroed_timer(desk, unlocked):
+    """成對做兩杯：第二張點單紙一起顯示、狀態列寫兩杯進度；量杯倒完秒數歸零；杯子拿走不留熱氣"""
+    desk.set_machine("duo")
+    o1, o2 = _business_pair(desk, "latte", "espresso")
+    assert desk.second_order() is None, "還沒開始做：只有一張"
+    random.seed(4)
+    desk.start_order(o1)
+    assert desk.second_order() is o2
+    both = n = 0
+    while desk.pair is not None:
+        desk.step(0.05, 0.5)
+        desk.update_order(0.05, 0, 0.5)
+        pr = desk.pair
+        if pr and pr.phase == "brew" and not pr.a.waiting and not pr.b.waiting:
+            text = "".join(t for t, _c in desk.status_parts())
+            assert "①" in text and "②" in text, text
+            assert "②" in desk.status_content()[1]
+            both += 1
+            if both == 30:
+                assert desk.card2 is o2 and desk.card2_alpha > 0.5
+        n += 1
+        assert n < 8000, "卡住了"
+    assert both > 30
+    assert not [s for s in desk.steam if "boost" not in s], "杯子都拿走了，出杯台沒有熱氣"
+    assert desk.second_order() is None or desk.order is o1
+
+
+def test_gear_leaves_room_for_the_cat(desk, unlocked):
+    """後檯設備排在 POS 螢幕右邊，並空出店貓的位置；貓坐、睡的地方不壓到器具"""
+    from PySide6.QtCore import QRectF
+    from cafe_desk.render import shop as shop_mod
+    desk.set_order_mode(True)
+    desk.set_machine("duo")
+    W, top = desk._scene_w, shop_mod.COUNTER_TOP
+    rects, seat = desk.back_gear_layout(W, top - 64, desk.showcase_right(W))
+    assert seat is not None and len(rects) >= 5
+    spots = desk.cat_spots("counter")
+    for key, r in rects:
+        if key != "roaster":
+            assert r.left() >= desk.pos_x(W) + 75, key
+        for name in ("bed", "case_m"):
+            if name in spots:
+                assert not r.intersects(QRectF(spots[name].x - 24, top - 130, 48, 60)), (key, name)

@@ -19,13 +19,13 @@ from .host import HostWindow, MIN_W
 from .cups import Cup, paper_kind, cup_fit
 from .drinks import (Session, DRINKS, DRINK_ORDER, DrinkParams, ICE_VOL, ART_CHOICES, ART_NEED,
                      MILK_KINDS, FESTIVAL_DRINKS, DRINK_KEYS, STATION_FAMILIES, is_milk, milk_plan, method_of, pair_kind, pair_compat, pair_shared_milk, base_of,
-                     shot_params, Together, has_shot)
-from . import orders, beans, maintenance, festivals, brew, growth, store, ingredients
+                     cup_params, Together, has_shot)
+from . import orders, beans, maintenance, festivals, brew, growth, store, ingredients, roast as roast_mod, expansion
 from .stats import Stats, ACHIEVEMENTS, TIER_OF, TIER_ICONS, tier_rank, db_path
 from .records import RecordsDialog
 from .about import AboutDialog
 from .intro import IntroDialog
-from . import challenges, regulars, decor
+from . import challenges, regulars, decor, weather
 from .i18n import T, LANGS, set_lang, retext, money
 from .layout import WIN_H, TOP_PAD, FLOOR
 from .machines import MACHINES, DEFAULT_MACHINE
@@ -39,7 +39,12 @@ from .render.overlay import OverlayRenderer
 from .render.particles import ParticleSystem
 from .render.shop import ShopRenderer, paint_wall_pattern, COUNTER_TOP
 from .render.station import StationRenderer
+from .render.roaster import RoasterRenderer, ROAST_W
+from .render.seating import SeatingRenderer, PEEK_LOCKS
 from .render.clock import ClockRenderer, CLOCK_DEFAULT
+from .render.cat import CatRenderer
+from .render.pets import PetRenderer
+from .render import weather_fx
 from .render.station import UNIFORM_W, WINDOW_SIZES
 from .settings import SettingsDialog
 from .sound import SoundBank, AMBIENCE
@@ -64,7 +69,7 @@ def _inside(x, y, box):
     return box[0] <= x <= box[2] and box[1] <= y <= box[3]
 
 
-VIEW_LOCKS = ("follow", "counter", "machine")      # 營業模式的畫面：跟隨咖啡師／鎖定櫃檯／鎖定咖啡機
+VIEW_LOCKS = ("follow", "counter", "guest", "machine", "seating")   # 營業模式的畫面：跟隨咖啡師／鎖定櫃檯／櫃檯點單＋座位區／鎖定咖啡機／鎖定座位區
 
 
 class Pair:
@@ -77,8 +82,8 @@ class Pair:
 
     @property
     def focus_b(self):
-        """狀態列、卡片、聲音現在看第二杯"""
-        return self.phase in ("b_pre", "b_post")
+        """狀態列、卡片、聲音現在看第二杯（第一杯萃完在等、第二杯還在萃時也是）"""
+        return self.phase in ("b_pre", "b_post") or (self.phase == "brew" and self.a.waiting and not self.b.waiting)
 
 
 def window_scale(old):
@@ -95,7 +100,8 @@ def window_scale(old):
 
 
 class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRenderer, ParticleSystem, OverlayRenderer,
-                   MilkRenderer, StationRenderer, ShopRenderer, ClockRenderer):
+                   MilkRenderer, StationRenderer, ShopRenderer, ClockRenderer, RoasterRenderer,
+                   SeatingRenderer, CatRenderer, PetRenderer):
     def __init__(self):
         super().__init__()
         # 每杯各一份的狀態（self.cup、self.shot、self.session…）都在沖煮頭裡（head.py）：
@@ -154,6 +160,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         self.job = None                          # 正在進行的清潔保養
         cold = self.cfg.get("cold_drip")
         self.cold = cold if brew.valid_batch(cold) else None    # 冰滴：背景慢慢滴的這一壺（brew.new_cold_batch）
+        self.init_roaster(self.cfg)              # 烘豆台：背景烘的這一批、自家烘焙的熟豆（render/roaster.py）
         self.last_brew_res = None                # 上一杯手沖／冰滴的萃取結果（杯中顏色）
         self.brew_zoom = 0.0                     # 手沖／冰滴畫面拉近的程度（0＝全景，1＝只看沖煮器具）
         self._fade = None                        # 換咖啡機／沖煮方式的漸變：(舊畫面, 開始時間)
@@ -194,10 +201,15 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         self.next_order_at = time.perf_counter() + 2.5
         self.queue = []                          # 營業模式：排在目前訂單後面的客人
         self.arrive_in = 3.0                     # 營業模式：下一位客人幾秒後到（模擬時間）
+        self._thunder_n = None                   # 已經打過雷的那次閃電（update_thunder）
+        self._weather_seen = None                # (天氣, 營業時段)：變了才通知（check_weather）
         self.rush = False                        # 營業模式：排滿 QUEUE_MAX 位後還沒有人離開（尖峰時刻成就）
         self.ready = []                          # 營業模式做好、在出餐架上等同一張單其他杯子的飲品（render/shop.py）
         self.pending_deliveries = []             # 整張單都好了、等著帶到櫃檯的
-        self.seated = []                         # 營業模式：坐著的內用客人還要坐幾秒（模擬時間，一杯一位）
+        self.seated = []                         # 營業模式：坐著的內用客人（render/seating.py 的 seat_guest：還要坐幾秒、哪個座位、杯子）
+        self.init_seating()                      # 座位區畫面（擴店，render/seating.py）
+        self.init_cat()                          # 店貓（shopcat.py、render/cat.py）
+        self.init_pets()                         # 狗、兔子、鳥（pets.py、render/pets.py）
         self.delivery = None                     # 正在櫃檯交付（櫃檯畫面）
         self.checkout = None                     # 接單時在櫃檯結帳（櫃檯畫面）
         self.counter_view = False                # 畫面切到櫃檯（不顯示咖啡機）
@@ -211,6 +223,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         self._report_due = None                  # 啟動時補看上一個營業日的日報：幾點顯示（perf_counter）
         self._welcome_due = None                 # 第一次啟動：幾秒後提示「右鍵選營業開店」
         self.order_alpha = 0.0
+        self.card2, self.card2_alpha = None, 0.0  # 雙頭機一起做的第二張點單紙（淡入淡出）
         self.last_cocoa = 0.0
         self.last_milk = None
         self.last_dp = None
@@ -348,7 +361,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
                         ambience=self.ambience, amb_level=self.amb_level, break_min=self.break_min,
                         update_check=self.update_check, growth_seen=self.growth_seen, music=self.music.state(),
                         pending_bag=self.pending_bag, pre_business=self.pre_biz, auto_buy_beans=self.auto_buy,
-                        auto_buy_ingredients=self.auto_ing)
+                        auto_buy_ingredients=self.auto_ing, **self.roaster_cfg())
         config.save(self.cfg)
 
     # ───────────── 視窗 ─────────────
@@ -413,6 +426,15 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             self.host.showFullScreen()
         else:
             self.host.show()
+        self.decor_refund_notice()
+
+    def decor_refund_notice(self):
+        """舊版單獨賣的前櫃檯、櫃子、地板、牆面換成整體風格後退回的錢：只通知一次（設定檔 decor_refund_seen 記通知過的金額）"""
+        amt = self.stats.data.get("refunded", 0)
+        if amt and self.cfg.get("decor_refund_seen", 0) != amt:
+            self.cfg["decor_refund_seen"] = amt
+            self.save_config()
+            self.toast(T("舊版單獨賣的前櫃檯、櫃子、地板、牆面換成整體風格，花的 {m} 退回錢包了", m=money(amt)))
 
     def toggle_fullscreen(self):
         self.set_fullscreen(not self.fullscreen)
@@ -468,7 +490,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         if self.update_info:                         # 有新版本：放在最上面
             m.addAction(T("⬆ 下載新版 {tag}…", tag=self.update_info["tag"]), self.open_update_page)
             m.addSeparator()
-        self.act_brew = m.addAction(T("開始沖煮"), self.manual_brew)
+        self.act_brew = m.addAction(T("開始烘豆") if self.roaster_view else T("開始沖煮"), self.manual_brew)
         self.act_params = m.addAction(T("參數設定…"), self.open_settings)
         m.addSeparator()
         self.mode_slot = m.addSeparator()             # 模式三選一插在這裡（下面建好選單後才加，見 add_mode_actions）
@@ -484,6 +506,15 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             act.triggered.connect(lambda _=False, k=key: self.set_method(k))
             grp.addAction(act)
             self.method_actions[key] = act
+        self.method_menu.addSeparator()
+        ok = self.can_use_roaster()
+        act = self.method_menu.addAction(T("烘豆台") + ("" if ok else T("（商店購買）")))
+        act.setCheckable(True)
+        act.setEnabled(ok)
+        act.triggered.connect(lambda _=False: self.set_roaster_view(True))
+        grp.addAction(act)
+        self.method_actions["roast"] = act
+        self.sync_method_checks()
         self.machine_menu = m.addMenu(T("咖啡機"))
         grp = QActionGroup(self.machine_menu)
         self.machine_actions = {}
@@ -536,10 +567,16 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         self.bean_menu.aboutToShow.connect(self.fill_bean_menu)
         self.ing_menu = m.addMenu(T("食材"))
         self.ing_menu.aboutToShow.connect(self.fill_ing_menu)
+        self.roast_menu = m.addMenu(T("烘豆"))            # 買了烘豆機才出現：生豆、烘焙度、火力、入豆溫、營業中自動烘豆
+        self.roast_menu.aboutToShow.connect(self.fill_roast_menu)
+        self.roast_menu.menuAction().setVisible(self.roaster_owned())
         # 清潔保養
         self.maint_menu = m.addMenu(T("清潔保養"))
         self.maint_menu.aboutToShow.connect(self.fill_maint_menu)
         m.addSeparator()
+        self.act_weather = m.addAction(self.weather_text())   # 今天的天氣與營業時段（只是資訊；打開選單時更新）
+        self.act_weather.setEnabled(False)
+        m.aboutToShow.connect(lambda: self.act_weather.setText(self.weather_text()))
         m.addAction(T("紀錄與收集冊…"), self.open_records)
         m.addAction(T("商店…"), lambda: self.open_records("shop"))
         m.addAction(T("佈置…"), lambda: self.open_records("layout"))
@@ -613,7 +650,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         amb = snd.addMenu(T("環境音"))
         amb.setEnabled(self.sound.enabled)
         grp = QActionGroup(amb)
-        for value, label in ((None, T("不播放")), ("cafe", T("咖啡廳")), ("rain", T("雨天"))):
+        for value, label in ((None, T("不播放")), ("cafe", T("咖啡廳（下雨天換成雨聲）")), ("rain", T("雨天"))):
             act = amb.addAction(label)
             act.setCheckable(True)
             act.setChecked(value == self.ambience)
@@ -864,7 +901,8 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         sub = m.addMenu(T("畫面（營業模式）"))
         grp = QActionGroup(sub)
         self.view_actions = {}
-        for key, label in (("follow", "跟隨咖啡師"), ("counter", "鎖定櫃檯"), ("machine", "鎖定咖啡機")):
+        for key, label in (("follow", "跟隨咖啡師"), ("counter", "鎖定櫃檯"), ("guest", "櫃檯點單＋座位區"),
+                           ("machine", "鎖定咖啡機"), ("seating", "鎖定座位區")):
             act = sub.addAction(T(label))
             act.setCheckable(True)
             act.setChecked(self.view_lock == key)
@@ -877,6 +915,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         if mode not in VIEW_LOCKS:
             return
         self.view_lock = mode
+        self.seat_peek_until = 0.0                       # 換畫面設定：正在看的入座客人不看了
         if mode in self.__dict__.get("view_actions", {}):
             self.view_actions[mode].setChecked(True)
         self.cfg["view_lock"] = mode
@@ -888,10 +927,15 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
     def set_counter_view(self, want):
         """畫面切到櫃檯（True）或咖啡機（False）；營業模式裡依畫面設定鎖定，淡入淡出"""
         if self.business():
-            want = {"counter": True, "machine": False}.get(self.view_lock, want)
-        if want != self.counter_view:
+            want = {"counter": True, "guest": True, "machine": False, "seating": True}.get(self.view_lock, want)
+        peek = self.business() and self.view_lock in PEEK_LOCKS and time.perf_counter() < self.seat_peek_until   # 內用客人剛入座
+        if peek:
+            want = True                                                     # 跟隨咖啡師也先看客人坐下（咖啡師照常做下一杯）
+        seat = bool(want and self.business() and (self.view_lock == "seating" or peek))   # 座位區：counter_view 也是 True（櫃檯的流程照常）
+        if want != self.counter_view or seat != self.seat_view:
             self.begin_fade()
             self.counter_view = want
+            self.seat_view = seat
 
     def add_clock_menu(self, m):
         """右鍵「翻頁鐘」子選單：營業模式右上角的翻頁鐘要不要顯示、顯示什麼"""
@@ -957,6 +1001,15 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             act.setEnabled(n > 0 or part is not None)
             act.triggered.connect(lambda _=False, k=key: self.request_bag(k))
         sub.setToolTipsVisible(True)
+        home = self.home_bags()
+        if home:                                         # 自家烘焙的熟豆：一包一包列（烘焙度、分數、養豆天數）
+            hs = menu.addMenu(T("自家烘焙（{n} 包）", n=len(home)))
+            for hb in home:
+                act = hs.addAction(T("{name}（{roast}）· {q} 分 · 烘焙後第 {d} 天 · {g:.0f} g", name=T(beans.bag_name(hb)),
+                                     roast=T(beans.bag_roast(hb)), q=hb.get("q", 0), d=beans.bag_age(hb), g=hb["left"]))
+                act.setToolTip(T(beans.bag_flavor(hb)))
+                act.triggered.connect(lambda _=False, x=hb: self.request_home_bag(x))
+            hs.setToolTipsVisible(True)
         rnd = menu.addAction(T("隨機換一種"), lambda: self.request_bag(None))
         rnd.setEnabled(self.bean_stock() > 0 or bool(self.shelf))
         menu.addAction(T("買豆子…"), lambda: self.open_records("shop"))
@@ -988,7 +1041,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
     def open_records(self, tab=None):
         """紀錄與收集冊、商店（"shop"／"ingredients"）、佈置（"layout"）是三個獨立視窗，各自一個、再開就重建"""
         tab = tab if isinstance(tab, str) else None
-        name = {"shop": "store_dlg", "ingredients": "store_dlg", "layout": "layout_dlg"}.get(tab, "records_dlg")
+        name = {"shop": "store_dlg", "ingredients": "store_dlg", "roast": "store_dlg", "expand": "store_dlg", "layout": "layout_dlg"}.get(tab, "records_dlg")
         old = getattr(self, name, None)
         if old is not None:
             old.close()
@@ -1102,6 +1155,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         self.pre_biz, self._restore_biz = None, False
         self.sync_bag()
         self.cold = None
+        self.reset_roaster()
         self.barista = Barista()
         self.pf_used = False
         self.leave_locked()
@@ -1313,7 +1367,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
     def pick_dessert(self):
         """營業中這位客人要不要加購甜點：櫥窗有貨才可能，回傳甜點 key 或 None（還沒扣庫存，add_dessert 才扣）"""
         stock = self.dessert_stock()
-        if not stock or random.random() >= ingredients.DESSERT_P:
+        if not stock or random.random() >= ingredients.DESSERT_P + self.perk("dessert") + weather.dessert_delta():   # 午後加購多
             return None
         return random.choice(list(stock))
 
@@ -1343,7 +1397,8 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
 
     def out_of_beans(self, need=21.0):
         """目前這包不夠做一杯、庫存也沒有（自動購買買得起的也沒有）：咖啡師沒豆子可用，要去商店買"""
-        return self.bag["left"] < need and not self.bean_stock() and not self.shelf and not self.auto_buy_candidates()
+        return (self.bag["left"] < need and not self.bean_stock() and not self.shelf and not self.auto_buy_candidates()
+                and not self.home_bags())
 
     def open_next_bag(self):
         """開下一包：排著要換的那種（庫存有的話），沒有就從庫存隨機挑一種；都沒有回傳 False"""
@@ -1370,7 +1425,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
     def buy_decor(self, key):
         """商店：買一款裝潢（營業額，或限定款用挑戰章數兌換）；買了不會自動套用，要到紀錄的「佈置」分頁換上；回傳是否成功"""
         slot, name, price, stamps, _desc = decor.ITEMS[key]
-        if f"decor_{key}" in self.stats.data["owned"] or decor.is_default(key):
+        if key in decor.owned_keys(self.stats.data["owned"]):        # 買過（含舊版座位區風格換成的整體風格）或預設款
             return False
         ok = (self.stats.record_stamp_purchase(f"decor_{key}", stamps, self.stamps_free()) if stamps
               else self.stats.record_purchase(f"decor_{key}", price))
@@ -1393,7 +1448,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             else:
                 if slot == "plants" and decor.plant_full(cur, key):    # 檯面或吊盆的位置滿了：同類最早擺的換下來
                     cur.remove(next(k for k in cur if (k in decor.HANGING) == (key in decor.HANGING)))
-                elif len(cur) >= (decor.MAX_PAINTINGS if slot == "paintings" else decor.MAX_PLANTS):
+                elif slot != "seat_plants" and len(cur) >= (decor.MAX_PAINTINGS if slot == "paintings" else decor.MAX_PLANTS):
                     cur.pop(0)                                  # 位置滿了：最早擺的換下來
                 cur.append(key)
         else:
@@ -1617,6 +1672,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         if hasattr(self, "reg_floats"):
             self.reg_floats = []
         self.order, self.queue, self.order_alpha = None, [], 0.0
+        self.card2, self.card2_alpha = None, 0.0
         self.head = self.heads[0]
         self.twin = None
         self.machine.g = 0
@@ -1667,6 +1723,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
                 self.refund_order(q)
             self.queue.clear()
             self.seated = []                         # 打烊：坐著的客人也走了
+            self.seat_leaving = []
         self.arrive_in = 3.0
         self.next_order_at = time.perf_counter() + 1.5
         self.idle_since = time.perf_counter()
@@ -1778,6 +1835,43 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         self.settings_dlg.raise_()
 
     # ───────────── 滑鼠 ─────────────
+    def weather_text(self):
+        kind = weather.current()
+        return T("{w} · {part}", w=T(weather.name(kind)), part=T(weather.PART_NAMES[weather.daypart()]))
+
+    def update_thunder(self, t=None):
+        """雷陣雨：看得到窗外（營業中的櫃檯與座位區）時，每次閃電之後隔 1–3 秒打一聲雷（回傳這次有沒有打）"""
+        if not (self.counter_view and weather.current() == "storm"):
+            return False
+        t = time.perf_counter() if t is None else t
+        n, t0 = weather_fx.strike(t)
+        if t < t0:                                   # 這個週期還沒閃：看上一次
+            n, t0 = weather_fx.strike(t0 - weather_fx.FLASH_PERIOD)
+        at = t0 + weather_fx.thunder_delay(n)
+        if n == self._thunder_n or not at <= t < at + 1.0:    # 已經打過，或時間還沒到／錯過太久（視窗剛切過來）
+            return False
+        self._thunder_n = n
+        self.sound.once("thunder", 0.55)
+        return True
+
+    def check_weather(self):
+        """營業中天氣或營業時段變了：通知一次（說明對生意的影響）"""
+        now = (weather.current(), weather.daypart())
+        last, self._weather_seen = self._weather_seen, now
+        if not self.business():
+            return
+        day = festivals.today().isoformat()
+        if self.cfg.get("weather_day") != day:            # 今天第一次營業：說今天的天氣
+            self.cfg["weather_day"] = day
+            self.toast(T("今天是{w}：{desc}", w=T(weather.name(now[0])), desc=T(weather.KINDS[now[0]][1])), 6.0)
+            return
+        if last is None or last == now:
+            return
+        if now[0] != last[0]:
+            self.toast(T("變天了：{w}——{desc}", w=T(weather.name(now[0])), desc=T(weather.KINDS[now[0]][1])), 6.0)
+        else:
+            self.toast(T("{part}：{desc}", part=T(weather.PART_NAMES[now[1]]), desc=T(weather.PART_DESC[now[1]])), 5.0)
+
     def logical(self, e):
         """滑鼠位置換成場景座標（扣掉上方透明區）"""
         pos = e.position()
@@ -1793,11 +1887,17 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
 
     def mouseMoveEvent(self, e):
         x, y = self.logical(e)
-        over = self.method == "espresso" and _inside(x, y, self.machine.hover_area)
+        if self.roaster_view:
+            self.roast_hover = self.roaster_hit(x, y)
+            self.status_hover = 0 <= x <= ROAST_W and 0 <= y <= WIN_H
+            over = False
+        else:
+            over = self.method == "espresso" and _inside(x, y, self.machine.hover_area)
         if over and not self.hover:
             self.hover_since = time.perf_counter()
         self.hover = over
-        self.status_hover = over or (self.method != "espresso" and 0 <= x <= self.scene_extent()[0] and 0 <= y <= WIN_H)
+        if not self.roaster_view:
+            self.status_hover = over or (self.method != "espresso" and 0 <= x <= self.scene_extent()[0] and 0 <= y <= WIN_H)
         if not self._press:
             return
         g0, p0, _ = self._press
@@ -1817,7 +1917,17 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         else:
             x, y = self._press[2]
             m = self.machine
-            if self.method != "espresso":
+            if self.counter_view and self.business():
+                if self.seat_view:                         # 切過來看入座的客人：點一下先回去；鎖定座位區時不動
+                    if self.view_lock in PEEK_LOCKS:
+                        self.seat_peek_until = 0.0
+                        self.set_counter_view(self.delivery is not None or self.checkout is not None or self.idle_counter())
+                elif self.seat_sign_hit(x + self.scene_dx(), y):   # 櫃檯的「座位」小黑板：切到座位區
+                    self.set_view_lock("seating")
+            elif self.roaster_view:
+                if y >= 0:                                 # 烘豆台：點畫面任何地方開始烘
+                    self.manual_brew()
+            elif self.method != "espresso":
                 if y >= 0:                                 # 手沖／冰滴：點畫面任何地方
                     self.manual_brew()
             elif _inside(x, y, m.machine_hit) or _inside(x, y, m.grinder_hit):
@@ -1826,6 +1936,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
 
     def leaveEvent(self, _):
         self.hover = self.status_hover = False
+        self.roast_hover = False
 
     # ───────────── 沖煮控制 ─────────────
     def brewing(self):
@@ -1843,7 +1954,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
     def making(self):
         """咖啡師正在做飲品、清潔或換機器（不含櫃檯交付）"""
         return (self.session is not None or self.workflow is not None or self.brewing() or self.job is not None
-                or self._switch_wait is not None or self.pair is not None)
+                or self._switch_wait is not None or self.pair is not None or self.roast_attended())
 
     def cup_volume(self):
         """杯中內容物總量（g）：決定液面高度；冰塊被液體淹到的部分也佔體積"""
@@ -1880,7 +1991,14 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         return v["y"] - self.machine.my + (50 - 46 * v.get("content", 0.0)) * k
 
     def set_method(self, method):
-        """換沖煮方式：義式咖啡機／手沖／冰滴各有自己的畫面與飲品"""
+        """換沖煮方式：義式咖啡機／手沖／冰滴各有自己的畫面與飲品（在烘豆台畫面時先離開烘豆台）"""
+        if self.roaster_view and not self.busy():
+            self.leave_roaster_view()
+            if method == self.method:
+                self.build_menu()
+                self.save_config()
+                self.set_frame_interval(FRAME_ACTIVE)
+                return
         if method == self.method:
             return
         if self.busy():
@@ -2037,6 +2155,9 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
     def start_session(self, drink, full_flow, dp=None, order=None):
         if self.busy():
             return
+        if self.roaster_view:                        # 在烘豆台畫面要做飲品（營業、點單、測試）：先回到沖煮畫面
+            self.leave_roaster_view()
+            self.build_menu()
         self.sync_bag()
         dp = dp or self.dp
         if self.cold is not None and not self.cold.get("done") and brew.cold_progress(self.cold) >= 1:
@@ -2085,8 +2206,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             return dp.sy_dose
         if drink == "cold_drip":
             return 0.0 if self.cold is not None else dp.cd_dose
-        from .drinks import shot_params
-        return shot_params(drink, self.params)[0].dose
+        return cup_params(drink, self.params, dp.size)[0].dose
 
     def use_beans(self, grams):
         self.bag["left"] = max(0.0, self.bag["left"] - grams)
@@ -2105,7 +2225,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         self.session = None
         if ss.cold_setup:                              # 冰滴塔架好了：開始在背景滴
             p = self.params
-            self.cold = brew.new_cold_batch(ss.dp, p.roast, p.bean_age, self.bag["origin"])
+            self.cold = brew.new_cold_batch(ss.dp, p.roast, p.bean_age, self.bag["origin"], bonus=p.bonus)
             self.show_notice(T("冰滴開始了，大約 {m} 分鐘後滴完（關掉程式也會繼續滴）", m=int(brew.COLD_DUR // 60)))
             self.idle_since = time.perf_counter()
             self.save_config()
@@ -2343,6 +2463,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         b = self.bag
         self.params.roast = beans.bag_roast(b)
         self.params.origin = b["origin"]
+        self.params.bonus = beans.bag_bonus(b)
         self.params.bean_age = float(beans.bag_age(b))
         self.hopper = clamp(b["left"] / b["size"], 0.0, 1.0)
 
@@ -2371,6 +2492,10 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
     def stash_bag(self, nxt):
         """換成 nxt 這種豆子前，現在這包還有剩的收進 self.shelf（不浪費；太少、不夠做一杯的就用掉不留；同一種開新包時舊的剩的不留）"""
         b = self.bag
+        if beans.is_home(b):                         # 自家烘焙的：放回自家烘焙那一排（一包一包分開記，不進 shelf）
+            if b["left"] >= beans.MIN_LEFT and b not in self.roasted:
+                self.roasted.insert(0, b)
+            return
         if b["origin"] != nxt and b["left"] >= beans.MIN_LEFT:
             self.shelf[b["origin"]] = b
 
@@ -2379,6 +2504,11 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         if self.busy() and origin is not None:
             return False
         if origin is None:
+            home = self.pick_home_bag()              # 自家烘焙、養好的熟豆先用
+            if home is None and not self.bean_stock() and not self.shelf and self.home_bags():
+                home = self.home_bags()[0]           # 沒有別的豆子了：還沒養好的也拿來用
+            if home is not None:
+                return self.use_home_bag(home)
             part = [k for k, b in self.shelf.items() if b["left"] >= beans.MIN_LEFT]
             if part and not self.bean_stock():
                 origin = random.choice(part)         # 庫存沒有了：先把開過還有剩的倒回來用
@@ -2481,6 +2611,9 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         """手動沖煮：一律跑完整流程（義式從取把手、敲渣、磨豆開始；手沖、冰滴本來就從磨豆開始）"""
         if self.busy():
             return
+        if self.roaster_view and not self.business():
+            self.manual_roast()
+            return
         if self.order_mode:
             self.make_order()
             return
@@ -2500,6 +2633,11 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
                              if self.cold else T("現在沒有可以點的飲品"))
             return
         if o.state != "waiting":
+            return
+        if self.roaster_view:                        # 烘豆台畫面：先回沖煮畫面，漸變完再開始做
+            self.leave_roaster_view()
+            self.build_menu()
+            self._switch_wait = [o, FADE_T + SWITCH_PAUSE]
             return
         machine, method = self.machine.key, self.method
         if method_of(o.drink) == "espresso":
@@ -2545,7 +2683,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         if self.busy() or self.twin is None:
             return False
         self.sync_bag()
-        need = shot_params(o.drink, self.params)[0].dose + shot_params(q.drink, self.params)[0].dose
+        need = self.brew_dose(o.drink, dp) + self.brew_dose(q.drink, dq)
         if self.bag["left"] < need:                      # 營業中：從庫存自己開新包
             self.open_next_bag()
             if self.bag["left"] < need:
@@ -2586,7 +2724,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         dessert = self.pick_dessert() if biz else None      # 櫥窗有甜點：比較多人內用，加購甜點的幾乎都內用
         to_go_p = (ingredients.DESSERT_BUYER_TO_GO_P if dessert else ingredients.DESSERT_TO_GO_P if self.dessert_stock()
                    else orders.TO_GO_P)
-        to_go = random.random() < to_go_p if biz else False
+        to_go = random.random() < weather.to_go_p(to_go_p) if biz else False     # 早上通勤外帶多，下雨內用多
         if biz and not to_go and self.free_seats() < n:  # 想內用但空位不夠：只好外帶
             to_go = True
         day = festivals.today().isoformat()
@@ -2622,10 +2760,15 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
                 o.name, o.inspector = "評鑑員", True
             if biz:
                 self.use_ingredients(o)                  # 這杯要用的食材從庫存扣掉
-            if beans.is_premium(self.bag) or o.has("bean"):   # 精品豆（或客人指定精品豆）：這杯比較貴
-                o.price = int(round(o.price * beans.PREMIUM_PRICE_K))
+            k = beans.price_k(self.bag)                  # 精品豆、限量生豆烘的（或客人指定精品豆）：這杯比較貴
+            if o.has("bean"):
+                k = max(k, beans.PREMIUM_PRICE_K)
+            if k != 1.0:
+                o.price = int(round(o.price * k))
             if biz:
-                o.patience = orders.patience(method=method_of(o.drink), level=self.shop_level()) * regulars.patience_k(o.regular)   # 手沖久、名店，客人比較願意等
+                o.patience = (orders.patience(method=method_of(o.drink), level=self.shop_level()) * regulars.patience_k(o.regular)
+                              * (1 + self.perk("patience")))       # 手沖久、名店，客人比較願意等；擴店的加成
+                o.tip_k = 1 + self.perk("tip")
                 o.to_go = to_go
                 o.size = orders.pick_size(o.drink)       # 大中小杯
                 o.paid = False                           # 咖啡師接單時在 POS 結帳
@@ -2641,6 +2784,8 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             self.next_order_at = time.perf_counter() + 6.0
             return
         self._last_customer = party[0].name
+        if biz:
+            self.friend_bonus(party)                     # 上次在座位區被店裡的動物陪過：小費多一點
         if party[0].inspector:
             self.toast(T("評鑑員上門了！這杯的分數在星級評鑑裡算兩倍"), 6.0)
         if len(party) > 1:                               # 點好幾杯：耐心依杯數加長，大家一起等
@@ -2651,7 +2796,8 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         self.set_frame_interval(FRAME_AMBIENT)
 
     def seats(self):
-        return growth.seats(self.shop_level())
+        """座位數：店鋪等級的兩人桌（growth.seats）＋擴店多的座位"""
+        return growth.seats(self.shop_level()) + expansion.extra_seats(self.stats.data["owned"])
 
     def dine_reserved(self):
         """還沒交付的內用杯數（點了、在做、在出餐架、等著或正在櫃檯交付）：先保留座位"""
@@ -2704,13 +2850,14 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             w.wait += sdt
             if w.patience > 0 and w.wait >= w.patience and not w.paid:   # 沒設耐心（0）的、已經付錢的不會走
                 self.walk_out(w)
-        self.seated = [t - sdt for t in self.seated if t > sdt]      # 內用客人喝完離座
+        self.update_seated(sdt)                                      # 內用客人喝完離座
         self.arrive_in -= sdt
         if self.arrive_in <= 0:
             lv = self.shop_level()
             self.arrive_in = orders.arrival_gap(level=lv) * orders.PARTY_GAP    # 一位客人平均點 1.3 杯、交付要等：來客少一點
             if self.machine_open("duo"):             # 雙頭機解鎖：出杯快，客人也更多（成對做兩杯才常出現）
                 self.arrive_in *= growth.DUO_ARRIVAL_K
+            self.arrive_in /= 1 + self.perk("traffic")      # 養了狗、兔子、鳥：客人多一點
             present = self.people()
             if present < growth.queue_max(lv, orders.QUEUE_MAX):        # 店鋪等級高，排隊上限多 1–2 位
                 self.new_order()
@@ -2780,12 +2927,17 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
 
         with self.on_focus():                    # 成對做兩杯、正在做第二杯：聽第二杯的
             self.tick_sounds()
-        self.sound.ambience(self.ambience, self.amb_level)
+        amb = self.ambience
+        if amb == "cafe" and weather.wet(weather.current()):
+            amb = "rain"                                 # 下雨天：咖啡廳環境音換成「下雨天的咖啡廳」（雨聲裡有遠方的雷）
+        self.sound.ambience(amb, self.amb_level)
+        self.update_thunder()
         self.music.update(self.sound.enabled and self.sound.user_on)
         self.update_break(dt_real)
         self.update_clock()                          # 翻頁鐘：數字變了就開始翻
         if ms - self._last_tip_ms > 500:
             self._last_tip_ms = ms
+            self.check_weather()
             self.update_tray_tip()
             self.update_light()
             self.poll_update(time.perf_counter())
@@ -2830,7 +2982,25 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         self.sound.loop("pour", pour_vol)
         # 摩卡壺：爐火、咕嚕聲；虹吸壺：下壺沸騰、咖啡被吸下去（st_ 在上面取過）
         fam = ss.family if st_ else ""
-        self.sound.loop("flame", 0.3 * st_["flame"] if fam == "moka" else 0.0)
+        flame = 0.3 * st_["flame"] if fam == "moka" else 0.0
+        rb = self.roast_batch                          # 烘豆台：滾筒、爐火、一爆二爆、冷卻盤風扇（只在烘豆台畫面聽得到）
+        here = self.roaster_view and not self.counter_view
+        drum = one = two = fan = 0.0
+        if here and rb is not None:
+            if rb.roasting():
+                drum = 0.32
+                flame = max(flame, 0.08 + 0.05 * float(rb.params["heat"]))
+                one, two = rb.crack()
+            elif rb.phase in ("load", "cool", "bag"):
+                drum = 0.16                            # 沒豆子時滾筒還是空轉
+            fan = 0.3 if rb.phase == "cool" else 0.0
+        elif here and self.roaster_owned():
+            drum = 0.1
+        self.sound.loop("drum", drum)
+        self.sound.loop("crack1", 0.5 * one)
+        self.sound.loop("crack2", 0.4 * two)
+        self.sound.loop("fan", fan)
+        self.sound.loop("flame", flame)
         gurgle = 0.0
         if fam == "moka" and station_phase in ("brew", "sputter"):
             gurgle = 0.22 + 0.35 * st_["sputter"]
@@ -2857,6 +3027,8 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             self.update_delivery(sdt)
         if self.delivery is None:
             self.set_counter_view(self.idle_counter())   # 營業中沒客人等著做：退回櫃檯；開始做或打烊：切回咖啡機（畫面鎖定時不動）
+        elif self.seat_view and self.view_lock in PEEK_LOCKS:
+            self.set_counter_view(True)                  # 看完入座的客人回櫃檯（交付中也照時間回去）
         if self.pending_bag and not self.busy() and self.bean_stock(self.pending_bag):   # 這杯做完了：換上排好的那包豆子（庫存有才換）
             self.open_bag(self.take_pending_bag())
         if self._restore_biz and not self.order_mode and not self.busy():
@@ -2877,8 +3049,13 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             self.job.update(sdt)
             if self.job.done:
                 self.finish_job()
+        self.step_roast(dt, sdt)                     # 烘豆台：背景烘的這一批（切到別的畫面也繼續）
+        self.step_cat(dt)                            # 店貓（真實時間，不跟播放速度）
+        self.step_pets(dt)                           # 狗、兔子、鳥
+        self.pet_interactions()                      # 人與動物的互動：小費加成、記住被陪過的客人
+        self.maybe_auto_roast()                      # 營業中空著、自家烘焙的熟豆快沒了：去烘一批
         idle_ok = now - self.idle_since >= min(self.interval, 8.0)
-        if self.method == "espresso" and not self.busy() and (self.order_mode or (self.auto and idle_ok)):
+        if self.method == "espresso" and not self.roaster_view and not self.busy() and (self.order_mode or (self.auto and idle_ok)):
             todo = maintenance.due(self.maint)
             if todo:                                     # 自動模式閒下來先清；營業中做完一杯、接下一張單前先清
                 self.start_job(todo[0])
@@ -2886,6 +3063,13 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             self.order, self.order_alpha = None, 0.0     # 離開營業：做完（或還沒做）的那張單收掉，點單紙不留在畫面上
         if self.order_mode:
             self.update_order(dt, now, queue_sdt)
+        elif self.auto and not self.busy() and now - self.idle_since >= self.interval and self.roaster_view:
+            if not self.roast_running():                 # 自動模式在烘豆台：照目前的設定再烘一批（沒有生豆就等）
+                if self.green_stock(self.roast_params["origin"]) > 0:
+                    self.start_roast()
+                else:
+                    self.show_notice(T("沒有{name}的生豆了，到商店「烘豆」買", name=T(roast_mod.green_name(self.roast_params["origin"]))))
+            self.idle_since = now
         elif self.auto and not self.busy() and now - self.idle_since >= self.interval:
             drink = self.auto_drink()
             if drink is None:                            # 冰滴還在滴：等滴完
@@ -2919,7 +3103,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             self.steam_intensity = max(glow, self.steam_intensity)    # 杯子冒的煙：兩杯取比較濃的
 
         # 待機時偶爾放氣或滴水
-        if not self.busy() and self.isVisible() and now >= self.next_idle_event and self.method == "espresso":
+        if not self.busy() and self.isVisible() and now >= self.next_idle_event and self.method == "espresso" and not self.roaster_view:
             self.idle_event()                            # 手沖／冰滴看不到咖啡機：不放氣、不滴水
             self.next_idle_event = now + random.uniform(25, 60)
 
@@ -2941,7 +3125,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         ss = self.session
         pouring_art = bool(ss and ss.milk is not None and (
             (ss.stage_name == "pour" and getattr(ss.stage, "art", False)) or ss.stage_name in ("whip", "cocoa", "caramel")
-            or (ss.drink == "caramel_macchiato" and ss.stage_name == "brew")))
+            or (ss.drink == "caramel_macchiato" and ss.stage_name == "brew" and self.contents["milk"] > 0)))   # 營業模式先萃取到量杯，這時杯子還是空的
         show_art = (pouring_art or now < self.art_show_until or
                     (show_card and (self.last_art is not None or (ss and ss.milk is not None))))
         self.art_alpha += ((1.0 if show_art else 0.0) - self.art_alpha) * min(1.0, dt * 6)
@@ -3084,6 +3268,10 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
             self.idle_since = now
         show = o is not None and not (o.state == "leaving")
         self.order_alpha += ((1.0 if show else 0.0) - self.order_alpha) * min(1.0, dt * 6)
+        q = self.second_order()
+        if q is not None:
+            self.card2 = q
+        self.card2_alpha += ((1.0 if q is not None else 0.0) - self.card2_alpha) * min(1.0, dt * 6)
 
     def auto_cold_setup(self):
         """營業中：冰滴解鎖了又沒有在滴的批次，咖啡師趁沒有客人時去架冰滴塔（滴好後客人才會點冰滴）"""
@@ -3196,10 +3384,18 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         if not self.isVisible() or self.host.isMinimized():
             return FRAME_HIDDEN
         if (self._fade is not None or self.delivery is not None or self.checkout is not None or self.reg_floats
-                or self.clock_flipping()):
-            return FRAME_ACTIVE                    # 換咖啡機／沖煮方式的漸變、櫃檯結帳與交付
+                or self.clock_flipping() or (self.counter_view and not self.seat_view and self.crowd_moving())
+                or self.cat_walking() or self.pets_walking()):
+            return FRAME_ACTIVE                    # 換咖啡機／沖煮方式的漸變、櫃檯結帳與交付、店貓走路
         if self.report_card is not None:
             return FRAME_AMBIENT                   # 打烊日報
+        if self.counter_view and (weather.wet(weather.current()) or self.cat_moving() or self.pets_moving()):
+            return FRAME_AMBIENT                   # 櫃檯／座位區的窗外在下雨、店貓在走動
+        if self.roaster_view and not self.counter_view:
+            b = self.roast_batch                   # 烘豆台：滾筒、豆子、爐火一直在動
+            if (b is not None and b.phase in ("load", "charge", "drop", "bag")) or 0.0 < self.roast_zoom < 1.0:
+                return FRAME_ACTIVE
+            return FRAME_AMBIENT
         tw = self.twin if self.twin_live() else None    # 雙頭機第二杯的水滴、流柱
         if (self.busy() or self.drops or self.splash or self.ripples
                 or any(st["head"] > 0 for st in self.stream)
@@ -3215,7 +3411,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
                        or 0.01 < self.status_alpha < 0.99
                        or 0.01 < self.art_alpha < 0.99 or (self.art_alpha > 0.5 and not self.hover)
                        or any(not c["landed"] for c in self.ice)
-                       or 0.01 < self.order_alpha < 0.99 or (self.order and self.order.state == "done")
+                       or 0.01 < self.order_alpha < 0.99 or 0.01 < self.card2_alpha < 0.99 or (self.order and self.order.state == "done")
                        or bool(self.toasts))                # 成就通知淡入淡出
         if (self.steam or self.bubbles or card_moving or (self.ice and self.mix_t < 60)
                 or abs(self.gauge) > 0.02 or abs(self.gauge_v) > 0.05):
@@ -3264,14 +3460,25 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         fp = QPainter(self._frame)
         fp.setRenderHint(QPainter.Antialiasing)
         fp.setRenderHint(QPainter.SmoothPixmapTransform)
+        roasting = self.roaster_view and not self.counter_view     # 烘豆台畫面（render/roaster.py）
         if opaque and not self.counter_view:             # 義式：背景＋機器靜態圖層＋配料架合成一張底圖（machine_base）
             fp.setCompositionMode(QPainter.CompositionMode_Source)
-            fp.drawPixmap(0, 0, self.machine_base() if espresso else self.backdrop_pixmap())
+            fp.drawPixmap(0, 0, self.machine_base() if (espresso and not roasting) else self.backdrop_pixmap())
             fp.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        if roasting:
+            fp.scale(s, s)
+            fp.translate(self.scene_dx(), TOP_PAD)
+            self.paint_roaster_frame(fp)
+            fp.end()
+            self.paint_overlays()
+            return
         if self.counter_view:                    # 櫃檯畫面：不顯示咖啡機
             fp.scale(s, s)
             fp.translate(0, TOP_PAD)
-            self.paint_counter(fp)
+            if self.seat_view:
+                self.paint_seating(fp)               # 座位區（render/seating.py）
+            else:
+                self.paint_counter(fp)
             self.paint_ambient(fp)
             fp.end()
             self.paint_overlays()
@@ -3443,10 +3650,12 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
                 p.translate(0, TOP_PAD)
                 self.paint_status(p)
                 p.restore()
-            if not self.twin_live():
+            if self.roaster_view and not self.counter_view:
+                self.paint_roast_chart(p)                # 烘豆台：烘焙曲線卡片（不畫萃取曲線與拉花卡片）
+            elif not self.twin_live():
                 self.paint_chart(p)
                 self.paint_art_card(p)
-        if self.twin_live():                         # 兩個沖煮頭下面都有杯子：兩杯各自一組（左邊那杯的在左、右邊那杯的在右）
+        if self.twin_live() and not self.roaster_view:                         # 兩個沖煮頭下面都有杯子：兩杯各自一組（左邊那杯的在左、右邊那杯的在右）
             self.paint_chart(p)
             self.paint_art_card(p)
             with self.on_twin():
@@ -3498,7 +3707,7 @@ class CafeDesk(QWidget, HeadFields, MachineRenderer, GrinderRenderer, LiquidRend
         """視窗化模式的背景：深色暖調漸層 + 牆面紋理 + 檯面與下面的抽屜 + 暗角，取代桌面透出來的透明背景；
         畫一次存成圖，視窗大小或裝潢變了才重畫（紋理有上千條線，不要每格畫）"""
         sel, pal = self.decor_look()                  # 牆面、後檯櫃子的裝潢也換到操作畫面的背景（預設款維持原本的顏色）
-        wall = pal["wall"] if sel["wall"] != decor.DEFAULTS["wall"] else None
+        wall = pal["wall"] if sel["wall"] != decor.PART_DEFAULT["wall"] else None
         dpr = self.devicePixelRatioF()
         key = (self.width(), self.height(), self.scale_f, dpr, wall, pal["wall_pat"], pal["cab"], pal["cab_line"], pal["handle"],
                self.machine.key, self.scene_dx())

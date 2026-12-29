@@ -46,6 +46,7 @@ class Params:
     basket: float = 18.0
     roast: str = "中焙"
     origin: str = ""             # 豆子產地（beans.ORIGINS 的 key），影響甜感
+    bonus: float = 0.0           # 這包豆子在產地之外的甜感加減（自家烘焙的豆子依烘得好不好；買來的是 0，beans.bag_bonus）
 
     def copy(self):
         return Params(**asdict(self))
@@ -98,7 +99,7 @@ def simulate(p: Params, traits=None, temp_shift=0.0, style=None) -> Result:
     lo, hi, tds_target = style_targets(p.roast, style)
     dev = ey - (lo + hi) / 2
     sweet = clamp(8.5 - abs(dev) * 1.3 - channel * 6 - stale * 2 + (traits.sweet_add if traits else 0.0)
-                  + sweet_bonus(p.origin))
+                  + sweet_bonus(p.origin) + p.bonus)
 
     def band(x, a, b, slope):
         return max(0.0, 100 - (a - x) * slope) if x < a else \

@@ -74,8 +74,8 @@ def test_counter_layer_cache_redraws_when_shop_changes(desk):
     desk.stats.data["ing_stock"]["cake"] = 5
     c = frame()
     assert c["front"] is not b["front"] and c["room"] is b["room"], "甜點進貨：只重畫前櫃檯"
-    desk.cfg["decor"] = {"wall": "brick"}
-    desk.stats.data["owned"].append("brick")
+    desk.cfg["decor"] = {"theme": "theme_industrial"}
+    desk.stats.data["owned"].append("decor_theme_industrial")
     d = frame()
     assert d["room"] is not c["room"] and d["front"] is not c["front"], "換裝潢：兩層都重畫"
 
@@ -143,12 +143,12 @@ def test_store_has_dessert_tab(desk, qapp):
     from cafe_desk.records import RecordsDialog
     _earn(desk.stats, 20000)
     dlg = RecordsDialog(desk, "shop")
-    assert dlg.store_sub.tabText(4) == "甜點"
+    assert dlg.store_sub.tabText(5) == "甜點"
     desk.stats.data["ing_stock"]["muffin"] = 0
-    dlg.store_sub.setCurrentIndex(4)
+    dlg.store_sub.setCurrentIndex(5)
     dlg.buy(desk.buy_ingredient, "muffin")
     assert desk.ing_stock("muffin") == ingredients.pack("muffin")
-    assert dlg.store_sub.currentIndex() == 4, "買完留在甜點分頁"
+    assert dlg.store_sub.currentIndex() == 5, "買完留在甜點分頁"
 
 
 def test_dessert_achievements_and_counts(desk):
@@ -182,7 +182,7 @@ def test_store_dessert_tab_has_no_purchase_log(desk, qapp):
     _earn(desk.stats, 5000)
     desk.buy_ingredient("cake")
     dlg = RecordsDialog(desk, "shop")
-    dlg.store_sub.setCurrentIndex(4)
+    dlg.store_sub.setCurrentIndex(5)
     dlg.refresh_store()
     text = " ".join(lb.text() for lb in dlg.store_sub.currentWidget().widget().findChildren(QLabel))
     assert "購買紀錄" not in text and "進貨一盤" not in text

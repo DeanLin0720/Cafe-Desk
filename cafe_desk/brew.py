@@ -81,7 +81,7 @@ FINES_K = 1.0       # 手沖用磨豆機的細粉倍率：萃取不均乘上它�
 CLARITY = 0.0       # 手沖用磨豆機的乾淨度：甜感加成（鬼齒刀盤細粉少，杯子比較乾淨、甜）
 
 
-def simulate_pourover(dp, roast, bean_age, origin):
+def simulate_pourover(dp, roast, bean_age, origin, bonus=0.0):
     """手沖萃取：研磨、水溫、粉水比、悶蒸、注水段數 → Result（time、ey、tds、channeling＝萃取不均、甜感、分數）"""
     r = ROASTS[roast]
     fine = 650.0 / dp.po_grind
@@ -98,7 +98,7 @@ def simulate_pourover(dp, roast, bean_age, origin):
     beverage = dp.po_dose * (dp.po_ratio - RETAIN_K)
     tds = ey * dp.po_dose / max(1.0, beverage)
     lo, hi = r["target"]
-    sweet = clamp(8.5 - abs(ey - (lo + hi) / 2) * 1.3 - uneven * 6 - stale * 2 + sweet_bonus(origin) + CLARITY)
+    sweet = clamp(8.5 - abs(ey - (lo + hi) / 2) * 1.3 - uneven * 6 - stale * 2 + sweet_bonus(origin) + bonus + CLARITY)
     score = (0.40 * _band(ey, lo, hi, 15) + 0.25 * _band(tds, *TDS_POUR, 120)
              + 0.35 * sweet * 10 - uneven * 40 - stale * 10)
     return Result(t, ey, tds, uneven, sweet, clamp(score, 0, 100))
@@ -109,7 +109,7 @@ def cold_hours(dp):
     return 6.0 * 10.0 / dp.cd_rate
 
 
-def simulate_colddrip(dp, roast, bean_age, origin):
+def simulate_colddrip(dp, roast, bean_age, origin, bonus=0.0):
     r = ROASTS[roast]
     fine = 550.0 / dp.cd_grind
     hours = cold_hours(dp)
@@ -120,7 +120,7 @@ def simulate_colddrip(dp, roast, bean_age, origin):
     beverage = dp.cd_dose * (dp.cd_ratio - RETAIN_K)
     tds = ey * dp.cd_dose / max(1.0, beverage)
     lo, hi = r["target"][0] - 2.0, r["target"][1] - 2.0             # 冷萃萃取率低一點也好喝
-    sweet = clamp(8.8 - abs(ey - (lo + hi) / 2) * 1.2 - uneven * 6 - stale * 2 + sweet_bonus(origin) + CLARITY)
+    sweet = clamp(8.8 - abs(ey - (lo + hi) / 2) * 1.2 - uneven * 6 - stale * 2 + sweet_bonus(origin) + bonus + CLARITY)
     score = (0.40 * _band(ey, lo, hi, 15) + 0.25 * _band(tds, *TDS_COLD, 80)
              + 0.35 * sweet * 10 - uneven * 40 - stale * 10)
     return Result(hours * 3600, ey, tds, uneven, sweet, clamp(score, 0, 100))
@@ -138,7 +138,7 @@ def moka_times(dp):
     return 260.0 / (h + 0.6), 55.0 * fine ** 0.7 * (3.6 / (h + 0.6)) ** 0.5
 
 
-def simulate_moka(dp, roast, bean_age, origin):
+def simulate_moka(dp, roast, bean_age, origin, bonus=0.0):
     """摩卡壺：粉量、研磨、火力 → Result。火太大會煮焦、噴濺（萃取不均、苦）；粉太細會悶住、過萃"""
     r = ROASTS[roast]
     fine = 320.0 / dp.mk_grind
@@ -153,7 +153,7 @@ def simulate_moka(dp, roast, bean_age, origin):
     beverage = moka_beverage(dp)
     tds = ey * dp.mk_dose / max(1.0, beverage)
     lo, hi = r["target"]
-    sweet = clamp(8.2 - abs(ey - (lo + hi) / 2) * 1.3 - uneven * 6 - stale * 2 + sweet_bonus(origin) + CLARITY)
+    sweet = clamp(8.2 - abs(ey - (lo + hi) / 2) * 1.3 - uneven * 6 - stale * 2 + sweet_bonus(origin) + bonus + CLARITY)
     score = (0.40 * _band(ey, lo, hi, 15) + 0.25 * _band(tds, *TDS_MOKA, 40)
              + 0.35 * sweet * 10 - uneven * 40 - stale * 10)
     return Result(heat_t + flow_t, ey, tds, uneven, sweet, clamp(score, 0, 100))
@@ -167,7 +167,7 @@ def siphon_beverage(dp):
     return dp.sy_dose * (SIPHON_RATIO - RETAIN_K)
 
 
-def simulate_siphon(dp, roast, bean_age, origin):
+def simulate_siphon(dp, roast, bean_age, origin, bonus=0.0):
     """虹吸壺：研磨、上壺水溫（火力）、浸泡秒數 → Result。粉太細會卡住濾布、抽不下來（萃取不均、過萃）"""
     r = ROASTS[roast]
     fine = 600.0 / dp.sy_grind
@@ -178,7 +178,7 @@ def simulate_siphon(dp, roast, bean_age, origin):
     ey = r["ey_max"] * (1 - math.exp(-1.45 * r["sol"] * drive)) * (1 - 0.25 * uneven)
     tds = ey * dp.sy_dose / max(1.0, siphon_beverage(dp))
     lo, hi = r["target"]
-    sweet = clamp(8.6 - abs(ey - (lo + hi) / 2) * 1.3 - uneven * 6 - stale * 2 + sweet_bonus(origin) + CLARITY)
+    sweet = clamp(8.6 - abs(ey - (lo + hi) / 2) * 1.3 - uneven * 6 - stale * 2 + sweet_bonus(origin) + bonus + CLARITY)
     score = (0.40 * _band(ey, lo, hi, 15) + 0.25 * _band(tds, *TDS_SIPHON, 120)
              + 0.35 * sweet * 10 - uneven * 40 - stale * 10)
     return Result(90 + dp.sy_steep + 40 * (1 + clog), ey, tds, uneven, sweet, clamp(score, 0, 100))
@@ -455,9 +455,9 @@ class ColdSetupStage:
                 "valve": T("調整滴速：每 10 秒 {n:.0f} 滴", n=dp.cd_rate)}[self.phase]
 
 
-def new_cold_batch(dp, roast, bean_age, origin, now=None):
+def new_cold_batch(dp, roast, bean_age, origin, now=None, bonus=0.0):
     """開始一壺冰滴：結果在開始時就算好（豆子、研磨、粉水比、滴速）"""
-    res = simulate_colddrip(dp, roast, bean_age, origin)
+    res = simulate_colddrip(dp, roast, bean_age, origin, bonus)
     return {"start": now if now is not None else time.time(), "dur": COLD_DUR, "dose": dp.cd_dose,
             "ratio": dp.cd_ratio, "grind": dp.cd_grind, "rate": dp.cd_rate, "roast": roast, "origin": origin,
             "bean_age": bean_age, "res": [res.time, res.ey, res.tds, res.channeling, res.sweetness, res.score],
